@@ -1,0 +1,36 @@
+cmake_minimum_required(VERSION 3.25)
+project(AblautCompanion VERSION 0.1.0 LANGUAGES C CXX)
+
+if(NOT WIN32)
+  message(FATAL_ERROR "Ablaut Companion is a Windows app.")
+endif()
+
+# The engine (ablaut client, LiveKit bridge, plugin window) comes from the
+# ablaut-VST3 repository, as a submodule. Only what the app needs is built.
+if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/engine/CMakeLists.txt")
+  message(FATAL_ERROR "engine/ is empty: run  git submodule update --init")
+endif()
+add_subdirectory(engine EXCLUDE_FROM_ALL)
+
+set(ICON_RC "${CMAKE_CURRENT_BINARY_DIR}/companion.rc")
+file(WRITE "${ICON_RC}" "1 ICON \"${CMAKE_CURRENT_SOURCE_DIR}/engine/resources/ablaut.ico\"\n")
+
+add_executable(AblautCompanion WIN32 src/Main.cpp src/Wasapi.cpp src/Wasapi.h "${ICON_RC}")
+set_target_properties(AblautCompanion PROPERTIES
+    OUTPUT_NAME "Ablaut Companion"
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL"
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/out/$<CONFIG>")
+target_link_libraries(AblautCompanion PRIVATE Ablaut AblautAssets ole32)
+target_include_directories(AblautCompanion PRIVATE
+    engine/plugin
+    engine/bridge
+    $<TARGET_PROPERTY:Ablaut,INCLUDE_DIRECTORIES>)
+target_compile_definitions(AblautCompanion PRIVATE $<TARGET_PROPERTY:Ablaut,COMPILE_DEFINITIONS>)
+add_dependencies(AblautCompanion ablaut_bridge)
+
+# The bridge and LiveKit DLLs sit next to the exe.
+add_custom_command(TARGET AblautCompanion POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${ABLAUT_RUNTIME_DLLS} "$<TARGET_FILE_DIR:AblautCompanion>"
+    VERBATIM)

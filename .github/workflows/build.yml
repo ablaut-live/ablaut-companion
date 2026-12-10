@@ -1,0 +1,55 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Fetch JUCE and LiveKit SDK
+        shell: pwsh
+        run: ./engine/scripts/fetch-deps.ps1
+
+      - name: Configure
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Build
+        run: cmake --build build --config Release --target AblautCompanion --parallel
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $version = if ("${{ github.ref }}" -like "refs/tags/v*") { "${{ github.ref_name }}".Substring(1) } else { "0.1.0-dev" }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=$version" installer/companion.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Move-Item dist/Ablaut-Companion-Setup-*.exe dist/Ablaut-Companion-Setup.exe
+          $out = "dist/Ablaut-Companion-windows-x64"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item build/out/Release/* $out/
+          Copy-Item README.md, LICENSE $out/
+          Compress-Archive -Path "$out/*" -DestinationPath dist/Ablaut-Companion-windows-x64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ablaut-Companion-windows-x64
+          path: |
+            dist/Ablaut-Companion-Setup.exe
+            dist/Ablaut-Companion-windows-x64.zip
+
+      - name: Attach to GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" dist/Ablaut-Companion-Setup.exe dist/Ablaut-Companion-windows-x64.zip --title "${{ github.ref_name }}" --generate-notes
