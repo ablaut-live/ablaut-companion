@@ -1,6 +1,15 @@
 # Ablaut Companion
 
-A Windows tray app that sends audio to [ablaut](https://github.com/silvansan/ablaut-Studio) channels and plays ablaut channels back, next to vMix or any other software. It has the same engine and window as the [Ablaut VST3 plugin](https://github.com/ablaut-live/ablaut-VST3), but runs on its own: you can update or restart it while vMix keeps running.
+A Windows tray app that sends audio to [ablaut](https://github.com/ablaut-live/ablaut-Studio) channels and plays ablaut channels back, next to vMix or any other software. It has the same engine and window as the [Ablaut VST3 plugin](https://github.com/ablaut-live/ablaut-VST3), but runs on its own: you can update or restart it while vMix keeps running.
+
+## ablaut repositories
+
+| Repository | What it is |
+| --- | --- |
+| [ablaut-Studio](https://github.com/ablaut-live/ablaut-Studio) | The server: events, channels, listener and speaker links, QR codes |
+| [ablaut-App](https://github.com/ablaut-live/ablaut-App) | Android and iOS app for listeners and speakers |
+| [ablaut-VST3](https://github.com/ablaut-live/ablaut-VST3) | VST3 plugin for vMix: send and receive ablaut audio |
+| **[ablaut-companion](https://github.com/ablaut-live/ablaut-companion)** (this repository) | Windows tray app: send and receive ablaut audio next to vMix, with Windows audio or ASIO |
 
 ## Download
 
@@ -36,4 +45,6 @@ Self-check without touching saved settings: `"Ablaut Companion.exe" --minimized 
 
 ## License
 
-AGPL-3.0-or-later, like ablaut itself. JUCE is used under its AGPLv3 option; the LiveKit SDK is Apache-2.0. ASIO support uses the Steinberg ASIO SDK header bundled with JUCE, under the SDK's GPLv3 option. ASIO is a trademark of Steinberg Media Technologies GmbH.
+GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`), the same for every ablaut repository. See [LICENSE](LICENSE).
+
+Third-party parts: JUCE is used under its AGPLv3 option; the LiveKit SDK is Apache-2.0. ASIO support uses the Steinberg ASIO SDK header bundled with JUCE, under the SDK's GPLv3 option. ASIO is a trademark of Steinberg Media Technologies GmbH.
