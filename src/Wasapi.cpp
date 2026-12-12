@@ -77,24 +77,38 @@ juce::Array<Device> list(EDataFlow flow, bool loopback) {
   return out;
 }
 
-WAVEFORMATEXTENSIBLE floatStereo() {
+WAVEFORMATEXTENSIBLE floatFormat(int channels, DWORD mask) {
   WAVEFORMATEXTENSIBLE f{};
   f.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
-  f.Format.nChannels = 2;
+  f.Format.nChannels = (WORD)channels;
   f.Format.nSamplesPerSec = kRate;
   f.Format.wBitsPerSample = 32;
-  f.Format.nBlockAlign = 8;
-  f.Format.nAvgBytesPerSec = kRate * 8;
+  f.Format.nBlockAlign = (WORD)(4 * channels);
+  f.Format.nAvgBytesPerSec = kRate * 4 * (DWORD)channels;
   f.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
   f.Samples.wValidBitsPerSample = 32;
-  f.dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
+  f.dwChannelMask = mask;
   f.SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
   return f;
 }
 
-// Opens the endpoint and initialises a shared-mode client in float stereo 48 kHz.
+// The device's mix format: channel count and speaker mask.
+bool mixLayout(IAudioClient* client, int& channels, DWORD& mask) {
+  WAVEFORMATEX* mix = nullptr;
+  if (FAILED(client->GetMixFormat(&mix)) || mix == nullptr)
+    return false;
+  channels = mix->nChannels;
+  mask = 0;
+  if (mix->wFormatTag == WAVE_FORMAT_EXTENSIBLE && mix->cbSize >= 22)
+    mask = ((WAVEFORMATEXTENSIBLE*)mix)->dwChannelMask;
+  CoTaskMemFree(mix);
+  return channels > 0;
+}
+
+// Opens the endpoint and initialises a shared-mode client in float 48 kHz
+// with the device's channel count, returned in channels.
 bool openClient(const Device& d, bool loopback, Com<IMMDevice>& dev, Com<IAudioClient>& client, HANDLE event,
-                juce::String& error) {
+                int& channels, juce::String& error) {
   Com<IMMDeviceEnumerator> en;
   if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator),
                               (void**)&en))) {
@@ -109,7 +123,12 @@ bool openClient(const Device& d, bool loopback, Com<IMMDevice>& dev, Com<IAudioC
     error = "Cannot open " + d.name;
     return false;
   }
-  auto fmt = floatStereo();
+  DWORD mask = 0;
+  if (!mixLayout(client.p, channels, mask)) {
+    error = "Cannot read the format of " + d.name;
+    return false;
+  }
+  auto fmt = floatFormat(channels, mask);
   DWORD flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
                 AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
   if (loopback)
@@ -137,6 +156,21 @@ juce::Array<Device> listInputs() {
 
 juce::Array<Device> listOutputs() { return list(eRender, false); }
 
+int channelCount(const Device& d) {
+  ComInit com;
+  Com<IMMDeviceEnumerator> en;
+  Com<IMMDevice> dev;
+  Com<IAudioClient> client;
+  int channels = 0;
+  DWORD mask = 0;
+  if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator),
+                                 (void**)&en)) &&
+      SUCCEEDED(en->GetDevice(d.id.toWideCharPointer(), &dev)) &&
+      SUCCEEDED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)&client)))
+    mixLayout(client.p, channels, mask);
+  return channels;
+}
+
 // --- Capture -------------------------------------------------------------------
 
 Capture::Capture() : juce::Thread("Ablaut capture") {}
@@ -145,6 +179,8 @@ Capture::~Capture() { stop(); }
 void Capture::start(const Device& d) {
   stop();
   device = d;
+  numChannels = juce::jmax(1, channelCount(d));
+  store.setSize(numChannels, kRate);
   fifo.reset();
   setStatus("Starting");
   startThread(juce::Thread::Priority::highest);
@@ -152,7 +188,6 @@ void Capture::start(const Device& d) {
 
 void Capture::stop() {
   stopThread(2000);
-  level = 0.0f;
   setStatus({});
 }
 
@@ -182,8 +217,11 @@ bool Capture::runOnce() {
   Com<IAudioClient> client;
   Com<IAudioCaptureClient> cap;
   juce::String error;
-  bool ok = openClient(device, device.loopback, dev, client, event, error) &&
+  int channels = 0;
+  bool ok = openClient(device, device.loopback, dev, client, event, channels, error) && channels == numChannels &&
             SUCCEEDED(client->GetService(__uuidof(IAudioCaptureClient), (void**)&cap)) && SUCCEEDED(client->Start());
+  if (channels != 0 && channels != numChannels)
+    error = device.name + " changed its channel count: choose it again";
   if (!ok) {
     setStatus(error.isNotEmpty() ? error : "Cannot start " + device.name);
     CloseHandle(event);
@@ -221,31 +259,26 @@ bool Capture::runOnce() {
 }
 
 void Capture::push(const float* in, int frames, bool silent) {
-  float peak = 0.0f;
+  const int c = numChannels;
   int s1, n1, s2, n2;
   fifo.prepareToWrite(frames, s1, n1, s2, n2);
   int k = 0;
-  for (auto [start, count] : {std::pair{s1, n1}, std::pair{s2, n2}}) {
-    for (int i = 0; i < count; ++i, ++k) {
-      const float l = silent ? 0.0f : in[2 * k], r = silent ? 0.0f : in[2 * k + 1];
-      store.setSample(0, start + i, l);
-      store.setSample(1, start + i, r);
-      peak = juce::jmax(peak, std::abs(l), std::abs(r));
-    }
-  }
+  for (auto [start, count] : {std::pair{s1, n1}, std::pair{s2, n2}})
+    for (int i = 0; i < count; ++i, ++k)
+      for (int ch = 0; ch < c; ++ch)
+        store.setSample(ch, start + i, silent ? 0.0f : in[c * k + ch]);
   fifo.finishedWrite(n1 + n2);
-  level = juce::jmax(peak, level.load() * 0.9f);
 }
 
-int Capture::read(float* left, float* right, int n) {
+int Capture::read(float* const* dst, int n) {
   int s1, n1, s2, n2;
   fifo.prepareToRead(n, s1, n1, s2, n2);
   int k = 0;
-  for (auto [start, count] : {std::pair{s1, n1}, std::pair{s2, n2}})
-    for (int i = 0; i < count; ++i, ++k) {
-      left[k] = store.getSample(0, start + i);
-      right[k] = store.getSample(1, start + i);
-    }
+  for (auto [start, count] : {std::pair{s1, n1}, std::pair{s2, n2}}) {
+    for (int ch = 0; ch < numChannels; ++ch)
+      juce::FloatVectorOperations::copy(dst[ch] + k, store.getReadPointer(ch, start), count);
+    k += count;
+  }
   fifo.finishedRead(n1 + n2);
   return n1 + n2;
 }
@@ -300,7 +333,8 @@ bool Render::runOnce() {
   Com<IAudioRenderClient> ren;
   juce::String error;
   UINT32 total = 0;
-  bool ok = openClient(device, false, dev, client, event, error) &&
+  int channels = 0;
+  bool ok = openClient(device, false, dev, client, event, channels, error) &&
             SUCCEEDED(client->GetService(__uuidof(IAudioRenderClient), (void**)&ren)) &&
             SUCCEEDED(client->GetBufferSize(&total));
   if (ok) {
@@ -315,6 +349,7 @@ bool Render::runOnce() {
     CloseHandle(event);
     return false;
   }
+  numChannels = channels;
   setStatus("Running");
 
   bool failed = false;
@@ -333,7 +368,7 @@ bool Render::runOnce() {
       failed = true;
       break;
     }
-    callback((float*)data, (int)frames);
+    callback((float*)data, channels, (int)frames);
     ren->ReleaseBuffer(frames, 0);
   }
   client->Stop();

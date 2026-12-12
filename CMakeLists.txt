@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(AblautCompanion VERSION 0.1.0 LANGUAGES C CXX)
+project(AblautCompanion VERSION 0.2.0 LANGUAGES C CXX)
 
 if(NOT WIN32)
   message(FATAL_ERROR "Ablaut Companion is a Windows app.")
@@ -15,7 +15,9 @@ add_subdirectory(engine EXCLUDE_FROM_ALL)
 set(ICON_RC "${CMAKE_CURRENT_BINARY_DIR}/companion.rc")
 file(WRITE "${ICON_RC}" "1 ICON \"${CMAKE_CURRENT_SOURCE_DIR}/engine/resources/ablaut.ico\"\n")
 
-add_executable(AblautCompanion WIN32 src/Main.cpp src/Wasapi.cpp src/Wasapi.h "${ICON_RC}")
+add_executable(AblautCompanion WIN32
+    src/Main.cpp src/MainComponent.cpp src/MainComponent.h src/Engine.cpp src/Engine.h
+    src/Wasapi.cpp src/Wasapi.h src/Theme.h "${ICON_RC}")
 set_target_properties(AblautCompanion PROPERTIES
     OUTPUT_NAME "Ablaut Companion"
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL"

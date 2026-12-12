@@ -1,6 +1,6 @@
 # Ablaut Companion
 
-A Windows tray app that sends audio to [ablaut](https://github.com/ablaut-live/ablaut-Studio) channels and plays ablaut channels back, next to vMix or any other software. It has the same engine and window as the [Ablaut VST3 plugin](https://github.com/ablaut-live/ablaut-VST3), but runs on its own: you can update or restart it while vMix keeps running.
+A Windows tray app that sends any number of languages to [ablaut](https://github.com/ablaut-live/ablaut-Studio) channels and plays ablaut channels back, each on its own device channel, next to vMix or any other software. It uses the same engine as the [Ablaut VST3 plugin](https://github.com/ablaut-live/ablaut-VST3), but runs on its own: you can update or restart it while vMix keeps running.
 
 ## ablaut repositories
 
@@ -17,11 +17,19 @@ Get `Ablaut-Companion-Setup.exe` from the [latest release](../../releases/latest
 
 ## Use
 
-**Driver**
-- **Windows audio**: *Audio in* is a microphone, a cable (for example `CABLE-C Output`, carrying a vMix bus), or, under *What a playback device plays*, any playback device. That last option records what vMix (or anything else) sends to that device, so a vMix bus routed to an output device can be sent without an extra cable. *Audio out* is any playback device, or *None* to send only.
-- **ASIO**: pick an ASIO driver (for example `VB-Matrix VASIO-8`) and a channel pair for audio in and for audio out. Sample rate and buffer come from the driver, so it runs on the same clock as the rest of your ASIO routing.
+**Driver, Audio in, Audio out**
+- **Windows audio**: *Audio in* is a microphone, a cable (for example `CABLE-C Output`, carrying a vMix bus), or, under *What a playback device plays*, any playback device. That last option records what vMix (or anything else) sends to that device, so a vMix bus routed to an output device can be sent without an extra cable. *Audio out* is any playback device, or *None* to send only. Every channel the device has can be used.
+- **ASIO**: pick an ASIO driver (for example `VB-Matrix VASIO-8`). All its input and output channels are available. Sample rate and buffer come from the driver, so it runs on the same clock as the rest of your ASIO routing.
 
-**Mode**, **Languages**, the **Event link** with its channel lists, the speaker and listener links and the controls work as in the plugin; see its [README](https://github.com/ablaut-live/ablaut-VST3#use). In 2-language mode, the left and right of the audio in are the two languages, and so are the left and right of the audio out. In Send mode the app plays nothing, so a device can't hear itself.
+**Event link**: paste any link of the event (for example `https://<server>/listen/<event>`) and press **Load channels**. Every language row then lists the event's channels.
+
+**Languages**: one row per language, as many as you need (**Add language**, **Remove**). Each row has:
+- **Send**: a device input channel (`In 3`), or two channels mixed (`In 1+2`), and the ablaut channel it is sent to.
+- **Receive**: the ablaut channel to play and the device output channel it plays on (`Out 3`), or two channels as stereo (`Out 1+2`).
+
+Either side can be *None*. Picking an ablaut channel fills in its link; you can also paste a speaker or listener link by hand. The password fields are only needed for channels that have one. So a 16-channel input can send 16 languages, and the same window can bring other languages back on other output channels.
+
+**Connect** connects every row. **Receive level** and **Buffer** apply to everything received (raise the buffer if the dropout count in a status tooltip climbs). The app never passes audio straight from in to out, so a device can't hear itself.
 
 **Start with Windows** starts it hidden in the tray. **Connect when the app starts** reconnects by itself. Closing the window keeps it running in the tray; quit from the tray icon's right-click menu.
 
@@ -41,7 +49,7 @@ cmake --build build --config Release --target AblautCompanion
 
 The app is in `build\out\Release`. `engine/` is the ablaut-VST3 repository as a git submodule; update it with `git submodule update --remote engine`.
 
-Self-check without touching saved settings: `"Ablaut Companion.exe" --minimized --snapshot out.png` records the first playback device for 3 seconds and writes a picture of the window plus `out.txt` with the device status. Add `--asio "<driver name>"` to check an ASIO driver instead.
+Self-check without touching saved settings: `"Ablaut Companion.exe" --snapshot out.png` sets up three languages on the first playback device, waits 3 seconds and writes a picture of the window plus `out.txt` with the device channels and each language's status. Add `--asio "<driver name>"` to use an ASIO driver, and `--connect` to connect to the test event on voice.silvans.ch (language 1 sends, language 3 receives it back).
 
 ## License
 
