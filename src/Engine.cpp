@@ -1,132 +1,251 @@
 #include "Engine.h"
 
-Engine::Engine() : juce::Thread("Ablaut clock") { asio.initialise(0, 0, nullptr, false); }
+#include <set>
+
+Engine::Engine() {
+  asio.initialise(0, 0, nullptr, false);
+  scanDevices();
+}
 
 Engine::~Engine() {
-  stop();
   disconnect();
+  closeAll();
 }
 
 // --- Devices ---------------------------------------------------------------------
 
-void Engine::prepare(double newRate) {
-  rate = newRate;
-  const juce::ScopedLock l(languagesLock);
-  for (auto& lang : list)
-    lang->lane.prepare(rate);
-}
-
-void Engine::startWindows(const wasapi::Device* input, const wasapi::Device* output) {
-  stop();
-  prepare(wasapi::kRate);
-  if (input != nullptr) {
-    capture.start(*input);
-    inBuf.setSize(capture.channels(), kMaxFrames);
-    windowsInputs = capture.channels();
-  }
-  if (output != nullptr)
-    render.start(*output, [this](float* out, int channels, int n) { renderCallback(out, channels, n); });
-  else
-    startThread(juce::Thread::Priority::highest); // nothing to play to: keep time ourselves
-}
-
-juce::String Engine::startAsio(const juce::String& driver) {
-  stop();
-  asio.setCurrentAudioDeviceType("ASIO", true);
-  auto setup = asio.getAudioDeviceSetup();
-  setup.inputDeviceName = setup.outputDeviceName = driver;
-  setup.useDefaultInputChannels = setup.useDefaultOutputChannels = false;
-  // Every channel the driver has.
-  setup.inputChannels.setRange(0, 512, true);
-  setup.outputChannels.setRange(0, 512, true);
-  const auto error = asio.setAudioDeviceSetup(setup, true);
-  if (error.isNotEmpty())
-    return error;
-  asio.addAudioCallback(this);
-  asioRunning = true;
-  return {};
-}
-
-void Engine::stop() {
-  if (asioRunning) {
-    asio.removeAudioCallback(this);
-    asio.closeAudioDevice();
-    asioRunning = false;
-  }
-  stopThread(2000);
-  render.stop();
-  capture.stop();
-  windowsInputs = 0;
-}
-
-juce::StringArray Engine::asioDrivers() {
+void Engine::scanDevices() {
+  sendList.clear();
+  returnList.clear();
+  for (const auto& d : wasapi::listInputs())
+    sendList.add({"in:" + d.key(), d.name, d.loopback ? DeviceInfo::loopback : DeviceInfo::windowsIn});
+  for (const auto& d : wasapi::listOutputs())
+    returnList.add({"out:" + d.id, d.name, DeviceInfo::windowsOut});
   for (auto* type : asio.getAvailableDeviceTypes())
     if (type->getTypeName() == "ASIO") {
       type->scanForDevices();
-      return type->getDeviceNames();
+      for (const auto& name : type->getDeviceNames()) {
+        sendList.add({"asio:" + name, name, DeviceInfo::asio});
+        returnList.add({"asio:" + name, name, DeviceInfo::asio});
+      }
     }
-  return {};
 }
 
-juce::String Engine::asioStatus() {
-  if (auto* d = asio.getCurrentAudioDevice(); d != nullptr && asioRunning)
-    return juce::String(d->getCurrentSampleRate() / 1000.0, 1) + " kHz, " +
-           juce::String(d->getCurrentBufferSizeSamples()) + " samples";
-  return {};
+const Engine::DeviceInfo* Engine::find(const juce::String& key) const {
+  for (auto* l : {&sendList, &returnList})
+    for (const auto& d : *l)
+      if (d.key == key)
+        return &d;
+  return nullptr;
 }
 
 namespace {
+wasapi::Device windowsDevice(const juce::String& key, const juce::String& name) {
+  wasapi::Device d;
+  d.name = name;
+  if (key.startsWith("in:loopback:")) {
+    d.id = key.substring(12);
+    d.loopback = true;
+  } else {
+    d.id = key.fromFirstOccurrenceOf(":", false, false);
+  }
+  return d;
+}
+
 juce::StringArray numbered(int n) {
-  juce::StringArray names;
   if (n == 2)
     return {"Left", "Right"};
+  juce::StringArray names;
   for (int i = 0; i < n; ++i)
     names.add(juce::String(i + 1));
   return names;
 }
 } // namespace
 
-juce::StringArray Engine::inputChannels() {
-  if (asioRunning) {
-    if (auto* d = asio.getCurrentAudioDevice())
-      return d->getInputChannelNames();
-    return {};
+bool Engine::openDevice(const juce::String& key, Open& o) {
+  const auto* info = find(key);
+  if (info == nullptr) {
+    errors[key] = "Device not found: plugged in? Press Refresh devices";
+    return false;
   }
-  return numbered(windowsInputs.load());
+  o.id = nextDeviceId++;
+  const int id = o.id;
+  if (info->kind == DeviceInfo::asio) {
+    if (asioKey.isNotEmpty()) {
+      errors[key] = "Only one ASIO driver at a time (" + asioKey.substring(5) + " is in use)";
+      return false;
+    }
+    asio.setCurrentAudioDeviceType("ASIO", true);
+    auto setup = asio.getAudioDeviceSetup();
+    setup.inputDeviceName = setup.outputDeviceName = info->name;
+    setup.useDefaultInputChannels = setup.useDefaultOutputChannels = false;
+    setup.inputChannels.setRange(0, 512, true); // every channel the driver has
+    setup.outputChannels.setRange(0, 512, true);
+    setup.sampleRate = kRate;
+    auto error = asio.setAudioDeviceSetup(setup, true);
+    auto* dev = asio.getCurrentAudioDevice();
+    if (error.isEmpty() && (dev == nullptr || dev->getCurrentSampleRate() != kRate))
+      error = info->name + " must run at 48 kHz: set it in the driver's control panel";
+    if (error.isNotEmpty()) {
+      asio.closeAudioDevice();
+      errors[key] = error;
+      return false;
+    }
+    asioKey = key;
+    asioId = id;
+    asio.addAudioCallback(this);
+  } else if (info->kind == DeviceInfo::windowsOut) {
+    const auto d = windowsDevice(key, info->name);
+    o.windowsChannels = wasapi::channelCount(d);
+    o.render = std::make_unique<wasapi::Render>();
+    o.render->start(d, [this, id](float* out, int channels, int n) { rendered(id, out, channels, n); });
+  } else {
+    const auto d = windowsDevice(key, info->name);
+    o.windowsChannels = wasapi::channelCount(d);
+    o.capture = std::make_unique<wasapi::Capture>();
+    o.capture->start(d, [this, id](const float* const* in, int numIn, int n) { captured(id, in, numIn, n); });
+  }
+  errors.erase(key);
+  return true;
 }
 
-juce::StringArray Engine::outputChannels() {
-  if (asioRunning) {
-    if (auto* d = asio.getCurrentAudioDevice())
-      return d->getOutputChannelNames();
-    return {};
+void Engine::closeDevice(const juce::String& key, Open& o) {
+  if (key == asioKey) {
+    asio.removeAudioCallback(this);
+    asio.closeAudioDevice();
+    asioKey.clear();
+    asioId = -1;
   }
-  return numbered(render.channels());
+  if (o.capture != nullptr)
+    o.capture->stop();
+  if (o.render != nullptr)
+    o.render->stop();
+}
+
+void Engine::reconcile() {
+  std::set<juce::String> used;
+  for (auto& l : languages()) {
+    if (l->sendKey.isNotEmpty())
+      used.insert(l->sendKey);
+    if (l->returnKey.isNotEmpty())
+      used.insert(l->returnKey);
+  }
+  // Stop the languages reading devices that are about to change.
+  for (auto it = open.begin(); it != open.end();)
+    if (used.count(it->first) == 0) {
+      closeDevice(it->first, it->second);
+      it = open.erase(it);
+    } else {
+      ++it;
+    }
+  errors.clear();
+  for (const auto& key : used)
+    if (open.count(key) == 0) {
+      Open o;
+      if (openDevice(key, o))
+        open.emplace(key, std::move(o));
+    }
+  // Point every language at its devices' ids.
+  for (auto& l : languages()) {
+    auto idOf = [this](const juce::String& key) {
+      const auto it = open.find(key);
+      return it == open.end() ? -1 : it->second.id;
+    };
+    l->sendDevice = idOf(l->sendKey);
+    l->returnDevice = idOf(l->returnKey);
+    if (l->sendDevice.load() < 0)
+      l->lane.sendLevel = 0.0f;
+  }
+}
+
+void Engine::setSend(Language& l, const juce::String& key, int route) {
+  if (key != l.sendKey) {
+    // The old device's thread may be in the middle of a block for this
+    // language: let it finish before another device writes to it.
+    l.sendDevice = -1;
+    juce::Thread::sleep(30);
+  }
+  l.sendKey = key;
+  l.sendRoute = key.isEmpty() ? Route::kNone : route;
+  reconcile();
+  l.updateRoles();
+}
+
+void Engine::setReturn(Language& l, const juce::String& key, int route) {
+  if (key != l.returnKey) {
+    l.returnDevice = -1;
+    juce::Thread::sleep(30);
+  }
+  l.returnKey = key;
+  l.returnRoute = key.isEmpty() ? Route::kNone : route;
+  reconcile();
+  l.updateRoles();
+}
+
+void Engine::closeAll() {
+  for (auto& l : languages())
+    l->sendDevice = l->returnDevice = -1;
+  for (auto& [key, o] : open)
+    closeDevice(key, o);
+  open.clear();
+}
+
+juce::StringArray Engine::channelNames(const juce::String& key, bool input) {
+  const auto it = open.find(key);
+  if (it == open.end())
+    return {};
+  if (key == asioKey) {
+    auto* d = asio.getCurrentAudioDevice();
+    if (d == nullptr)
+      return {};
+    return input ? d->getInputChannelNames() : d->getOutputChannelNames();
+  }
+  return numbered(it->second.windowsChannels);
+}
+
+juce::String Engine::deviceStatus(const juce::String& key) {
+  if (key.isEmpty())
+    return "Off";
+  if (const auto e = errors.find(key); e != errors.end())
+    return e->second;
+  const auto it = open.find(key);
+  if (it == open.end())
+    return "Off";
+  if (key == asioKey)
+    return asio.getCurrentAudioDevice() != nullptr ? "Running" : "Stopped";
+  if (it->second.capture != nullptr)
+    return it->second.capture->status();
+  return it->second.render->status();
+}
+
+juce::String Engine::asioDetails() {
+  if (auto* d = asio.getCurrentAudioDevice(); d != nullptr && asioKey.isNotEmpty())
+    return asioKey.substring(5) + ": " + juce::String(d->getCurrentSampleRate() / 1000.0, 1) + " kHz, " +
+           juce::String(d->getCurrentBufferSizeSamples()) + " samples";
+  return {};
 }
 
 // --- Languages -------------------------------------------------------------------
 
 std::shared_ptr<Language> Engine::addLanguage() {
   auto lang = std::make_shared<Language>(nextLaneIndex++);
-  lang->lane.prepare(rate);
+  lang->lane.prepare(kRate);
+  auto next = std::make_shared<List>(*list.load());
+  next->push_back(lang);
+  list = next;
   if (connected)
     lang->lane.connect();
-  const juce::ScopedLock l(languagesLock);
-  list.push_back(lang);
   return lang;
 }
 
 void Engine::removeLanguage(const std::shared_ptr<Language>& lang) {
-  {
-    const juce::ScopedLock l(languagesLock);
-    list.erase(std::remove(list.begin(), list.end(), lang), list.end());
-  }
+  auto next = std::make_shared<List>(*list.load());
+  next->erase(std::remove(next->begin(), next->end(), lang), next->end());
+  list = next;
+  lang->sendKey.clear();
+  lang->returnKey.clear();
+  reconcile();
   lang->lane.disconnect();
-}
-
-std::vector<std::shared_ptr<Language>> Engine::languages() const {
-  const juce::ScopedLock l(languagesLock);
-  return list;
 }
 
 void Engine::connect() {
@@ -143,92 +262,67 @@ void Engine::disconnect() {
     lang->lane.disconnect();
 }
 
-// --- Audio -----------------------------------------------------------------------
+// --- Audio (device threads) ------------------------------------------------------
 
-void Engine::run() {
-  auto next = juce::Time::getMillisecondCounterHiRes();
-  while (!threadShouldExit()) {
-    const int n = kTick;
-    const int got = capture.read(inBuf.getArrayOfWritePointers(), n);
-    for (int ch = 0; ch < inBuf.getNumChannels(); ++ch)
-      inBuf.clear(ch, got, n - got);
-    process(inBuf.getArrayOfReadPointers(), windowsInputs.load(), nullptr, 0, n);
-    next += 1000.0 * kTick / wasapi::kRate;
-    const auto wait = next - juce::Time::getMillisecondCounterHiRes();
-    if (wait > 0)
-      juce::Thread::sleep((int)wait);
-    else if (wait < -200.0)
-      next = juce::Time::getMillisecondCounterHiRes(); // fell far behind: start over
+void Engine::sendFrom(const List& l, int id, const float* const* in, int numIn, int n) {
+  for (auto& lang : l) {
+    if (lang->sendDevice.load() != id)
+      continue;
+    const int s = lang->sendRoute.load();
+    const int c = Route::first(s);
+    if (s == Route::kNone || c >= numIn) {
+      lang->lane.sendLevel = 0.0f;
+    } else if (Route::isPair(s) && c + 1 < numIn) {
+      const float* a = in[c];
+      const float* b = in[c + 1];
+      lang->lane.writeSend(n, [a, b](int i) { return 0.5f * (a[i] + b[i]); });
+    } else {
+      const float* a = in[c];
+      lang->lane.writeSend(n, [a](int i) { return a[i]; });
+    }
   }
 }
 
-void Engine::renderCallback(float* out, int channels, int frames) {
-  if (outBuf.getNumChannels() != channels)
-    outBuf.setSize(channels, kMaxFrames); // once, when the device opens
-  const int numIn = windowsInputs.load();
-  for (int done = 0; done < frames;) {
-    const int n = juce::jmin(frames - done, kMaxFrames);
-    // Keep the input latency low: drop what piled up beyond 100 ms.
-    if (capture.available() > wasapi::kRate / 10)
-      capture.skip(capture.available() - wasapi::kRate / 50);
-    const int got = numIn > 0 ? capture.read(inBuf.getArrayOfWritePointers(), n) : 0;
-    for (int ch = 0; ch < numIn; ++ch)
-      inBuf.clear(ch, got, n - got);
-    process(inBuf.getArrayOfReadPointers(), numIn, outBuf.getArrayOfWritePointers(), channels, n);
-    for (int i = 0; i < n; ++i)
-      for (int ch = 0; ch < channels; ++ch)
-        out[(done + i) * channels + ch] = outBuf.getSample(ch, i);
-    done += n;
+template <typename AddFn> void Engine::playTo(const List& l, int id, AddFn add, int numOut, int n) {
+  const float gain = returnGain.load(), buffer = bufferMs.load();
+  for (auto& lang : l) {
+    if (lang->returnDevice.load() != id)
+      continue;
+    const int r = lang->returnRoute.load();
+    const int c = Route::first(r);
+    if (r == Route::kNone || c >= numOut || !lang->lane.wantsReceive()) {
+      lang->lane.dropReturn();
+      continue;
+    }
+    const bool stereo = Route::isPair(r) && c + 1 < numOut;
+    lang->lane.readReturn(n, gain, buffer, [add, c, stereo](int i, float left, float right) {
+      if (stereo) {
+        add(c, i, left);
+        add(c + 1, i, right);
+      } else {
+        add(c, i, 0.5f * (left + right)); // one channel: mono
+      }
+    });
   }
 }
 
-void Engine::audioDeviceAboutToStart(juce::AudioIODevice* d) { prepare(d->getCurrentSampleRate()); }
+void Engine::captured(int id, const float* const* in, int numIn, int n) {
+  const auto l = list.load();
+  sendFrom(*l, id, in, numIn, n);
+}
+
+void Engine::rendered(int id, float* out, int channels, int frames) {
+  std::fill(out, out + (size_t)channels * (size_t)frames, 0.0f);
+  const auto l = list.load();
+  playTo(*l, id, [out, channels](int ch, int i, float v) { out[i * channels + ch] += v; }, channels, frames);
+}
 
 void Engine::audioDeviceIOCallbackWithContext(const float* const* in, int numIn, float* const* out, int numOut,
                                               int n, const juce::AudioIODeviceCallbackContext&) {
-  process(in, numIn, out, numOut, n);
-}
-
-void Engine::process(const float* const* in, int numIn, float* const* out, int numOut, int n) {
   for (int ch = 0; ch < numOut; ++ch)
     juce::FloatVectorOperations::clear(out[ch], n);
-
-  const juce::ScopedTryLock l(languagesLock);
-  if (!l.isLocked())
-    return; // the list is being changed: skip one block
-
-  const float gain = returnGain.load(), buffer = bufferMs.load();
-  for (auto& lang : list) {
-    const int s = lang->sendRoute.load();
-    const int sc = Route::first(s);
-    if (s != Route::kNone && sc < numIn) {
-      if (Route::isPair(s) && sc + 1 < numIn) {
-        const float* a = in[sc];
-        const float* b = in[sc + 1];
-        lang->lane.writeSend(n, [a, b](int i) { return 0.5f * (a[i] + b[i]); });
-      } else {
-        const float* a = in[sc];
-        lang->lane.writeSend(n, [a](int i) { return a[i]; });
-      }
-    } else {
-      lang->lane.sendLevel = 0.0f;
-    }
-
-    const int r = lang->returnRoute.load();
-    const int rc = Route::first(r);
-    if (r != Route::kNone && lang->lane.wantsReceive()) {
-      float* a = rc < numOut ? out[rc] : nullptr;
-      float* b = Route::isPair(r) && rc + 1 < numOut ? out[rc + 1] : nullptr;
-      lang->lane.readReturn(n, gain, buffer, [a, b](int i, float left, float right) {
-        if (b != nullptr) {
-          a[i] += left;
-          b[i] += right;
-        } else if (a != nullptr) {
-          a[i] += 0.5f * (left + right); // one channel: mono
-        }
-      });
-    } else {
-      lang->lane.dropReturn();
-    }
-  }
+  const int id = asioId.load();
+  const auto l = list.load();
+  sendFrom(*l, id, in, numIn, n);
+  playTo(*l, id, [out](int ch, int i, float v) { out[ch][i] += v; }, numOut, n);
 }

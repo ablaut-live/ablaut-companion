@@ -9,16 +9,17 @@
 #include <memory>
 #include <vector>
 
-// One row per language: where its audio comes from and goes to, and which
-// ablaut channels it sends to and receives from.
+// One row per language. Each of its two lines picks a device, the device's
+// channel, and an ablaut channel: Send from a device input to ablaut, Receive
+// from ablaut to a device output.
 class LanguageRow : public juce::Component {
 public:
-  LanguageRow(std::shared_ptr<Language> lang, std::function<void()> onChange, std::function<void()> onRemove);
+  LanguageRow(Engine& engine, std::shared_ptr<Language> lang, std::function<void()> onRemove);
 
   void setNumber(int n);
-  void setDeviceChannels(const juce::StringArray& inputs, const juce::StringArray& outputs);
+  void refreshDevices(); // after the device lists were scanned again
   void setEventChannels(const ablaut::EventLink& event, const juce::Array<ablaut::EventChannel>& channels);
-  void refreshStatus();
+  void refreshStatus();  // timer: statuses, meters, channel lists of devices that just opened
   void applySettings();
 
   void paint(juce::Graphics&) override;
@@ -28,17 +29,32 @@ public:
   std::shared_ptr<Language> language;
 
 private:
-  static void fillRoutes(juce::ComboBox& box, const juce::StringArray& names, bool input, int wanted);
-  void fillChannels(juce::ComboBox& box, const juce::TextEditor& link, bool speak);
+  struct Side {
+    explicit Side(bool isSend) : send(isSend) {}
+    bool send;
+    juce::Label label, status;
+    juce::ComboBox device, route, channel;
+    juce::TextEditor link, password;
+    theme::Meter meter;
+    juce::StringArray shownNames;
+    juce::Array<Engine::DeviceInfo> devices; // as listed in the device box
+  };
 
-  std::function<void()> changed;
+  void setUp(Side& side);
+  void fillDevices(Side& side);
+  void fillRoutes(Side& side);
+  void fillChannels(Side& side);
+  void deviceChosen(Side& side);
+  void routeChosen(Side& side);
+  const juce::String& key(const Side& side) const { return side.send ? language->sendKey : language->returnKey; }
+  int route(const Side& side) const { return side.send ? language->sendRoute.load() : language->returnRoute.load(); }
+
+  Engine& engine;
   ablaut::EventLink event;
   juce::Array<ablaut::EventChannel> eventChannels;
 
-  juce::Label number, sendLabel{{}, "Send"}, returnLabel{{}, "Receive"}, sendStatus, returnStatus;
-  juce::ComboBox sendRoute, returnRoute, sendChannel, returnChannel;
-  juce::TextEditor sendLink, sendPassword, returnLink, returnPassword;
-  theme::Meter sendMeter, returnMeter;
+  juce::Label number;
+  Side sendSide{true}, returnSide{false};
   juce::TextButton removeButton{"Remove"};
 };
 
@@ -52,23 +68,14 @@ public:
 
   bool autoConnect() const { return autoConnectBox.getToggleState(); }
 
-  // For the self-check: pick devices without the user.
-  void selectFirstLoopback();
-  void selectAsio(const juce::String& driver);
-
   void paint(juce::Graphics&) override;
   void resized() override;
 
 private:
-  enum Driver { kWindows = 1, kAsio = 2 };
-  bool asioMode() const { return driverBox.getSelectedId() == kAsio; }
-
-  void refreshDevices();
-  void applyDevices();
-  void updateDeviceChannels();
   void addLanguage(const juce::XmlElement* saved);
-  void removeLanguage(LanguageRow* row);
+  void removeLanguage(const std::shared_ptr<Language>& lang);
   void layoutRows();
+  void refreshDevices();
   void loadChannels();
   void timerCallback() override;
 
@@ -81,16 +88,6 @@ private:
   juce::TextButton connectButton{"Connect"};
   juce::ToggleButton autoConnectBox{"Connect when the app starts"}, startWithWindows{"Start with Windows"};
 
-  // Devices
-  juce::Label driverLabel{{}, "Driver"}, inputLabel{{}, "Audio in"}, outputLabel{{}, "Audio out"};
-  juce::Label inputStatus, outputStatus;
-  juce::ComboBox driverBox, inputBox, outputBox;
-  juce::TextButton refreshButton{"Refresh devices"};
-  juce::Array<wasapi::Device> inputs, outputs;
-  juce::StringArray asioDrivers;
-  juce::String wantedInput, wantedOutput, wantedAsio, asioError;
-  juce::StringArray shownInputs, shownOutputs;
-
   // Event
   juce::Label eventLabel{{}, "Event link"}, eventStatus;
   juce::TextEditor eventLink;
@@ -99,10 +96,10 @@ private:
   juce::Array<ablaut::EventChannel> channels;
 
   // Languages
-  juce::Label languagesTitle{{}, "LANGUAGES"};
-  juce::Label headRoute{{}, "Device channel"}, headChannel{{}, "ablaut channel"}, headLink{{}, "Link"},
-      headPassword{{}, "Password"}, headLevel{{}, "Level / status"};
-  juce::TextButton addButton{"Add language"};
+  juce::Label languagesTitle{{}, "LANGUAGES"}, asioInfo;
+  juce::Label headDevice{{}, "Device"}, headRoute{{}, "Device channel"}, headChannel{{}, "ablaut channel"},
+      headLink{{}, "Link"}, headPassword{{}, "Password"}, headLevel{{}, "Level / status"};
+  juce::TextButton refreshButton{"Refresh devices"}, addButton{"Add language"};
   juce::Viewport viewport;
   juce::Component rowHolder;
   std::vector<std::unique_ptr<LanguageRow>> rows;

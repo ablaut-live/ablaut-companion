@@ -176,12 +176,12 @@ int channelCount(const Device& d) {
 Capture::Capture() : juce::Thread("Ablaut capture") {}
 Capture::~Capture() { stop(); }
 
-void Capture::start(const Device& d) {
+void Capture::start(const Device& d, Callback cb) {
   stop();
   device = d;
+  callback = std::move(cb);
   numChannels = juce::jmax(1, channelCount(d));
-  store.setSize(numChannels, kRate);
-  fifo.reset();
+  chunk.setSize(numChannels, kChunk);
   setStatus("Starting");
   startThread(juce::Thread::Priority::highest);
 }
@@ -260,33 +260,19 @@ bool Capture::runOnce() {
 
 void Capture::push(const float* in, int frames, bool silent) {
   const int c = numChannels;
-  int s1, n1, s2, n2;
-  fifo.prepareToWrite(frames, s1, n1, s2, n2);
-  int k = 0;
-  for (auto [start, count] : {std::pair{s1, n1}, std::pair{s2, n2}})
-    for (int i = 0; i < count; ++i, ++k)
-      for (int ch = 0; ch < c; ++ch)
-        store.setSample(ch, start + i, silent ? 0.0f : in[c * k + ch]);
-  fifo.finishedWrite(n1 + n2);
-}
-
-int Capture::read(float* const* dst, int n) {
-  int s1, n1, s2, n2;
-  fifo.prepareToRead(n, s1, n1, s2, n2);
-  int k = 0;
-  for (auto [start, count] : {std::pair{s1, n1}, std::pair{s2, n2}}) {
-    for (int ch = 0; ch < numChannels; ++ch)
-      juce::FloatVectorOperations::copy(dst[ch] + k, store.getReadPointer(ch, start), count);
-    k += count;
+  for (int done = 0; done < frames;) {
+    const int n = juce::jmin(frames - done, kChunk);
+    for (int ch = 0; ch < c; ++ch) {
+      float* dst = chunk.getWritePointer(ch);
+      if (silent)
+        juce::FloatVectorOperations::clear(dst, n);
+      else
+        for (int i = 0; i < n; ++i)
+          dst[i] = in[(done + i) * c + ch];
+    }
+    callback(chunk.getArrayOfReadPointers(), c, n);
+    done += n;
   }
-  fifo.finishedRead(n1 + n2);
-  return n1 + n2;
-}
-
-void Capture::skip(int n) {
-  int s1, n1, s2, n2;
-  fifo.prepareToRead(n, s1, n1, s2, n2);
-  fifo.finishedRead(n1 + n2);
 }
 
 // --- Render --------------------------------------------------------------------

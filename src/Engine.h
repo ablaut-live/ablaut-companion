@@ -1,25 +1,31 @@
 #pragma once
 
-// Audio for the companion: one input device and one output device, each with
-// as many channels as it has, and any number of languages. Each language
-// sends from an input channel (or a mixed pair) and/or plays to an output
-// channel (or a stereo pair).
+// Audio for the companion: any number of languages, each sending from a
+// channel of its own device and playing to a channel of its own device.
+// Devices are opened when a language uses them and shared between languages
+// that pick the same one, so a USB interface, a virtual cable, a playback
+// device and an ASIO driver can all be in use at once.
 //
-// Two ways in and out:
-//  - Windows audio: WASAPI, separate devices for in and out (loopback too).
-//    The output device clocks everything, or a 10 ms timer when there is none.
-//  - ASIO: one driver with all its channels, on the driver's own clock.
+// Device keys, as saved in the settings:
+//   in:<endpoint id>            a Windows recording device
+//   in:loopback:<endpoint id>   what a Windows playback device plays
+//   out:<endpoint id>           a Windows playback device
+//   asio:<driver name>          an ASIO driver, for sending and receiving
+// ASIO allows one driver per program, so only one ASIO driver can be in use.
+//
+// Everything runs at 48 kHz: Windows converts, and ASIO is asked for 48 kHz.
+// Each device runs on its own clock; the lanes' buffers absorb the drift.
 
 #include "AblautLane.h"
 #include "Wasapi.h"
 
 #include <juce_audio_devices/juce_audio_devices.h>
 
+#include <map>
 #include <memory>
 #include <vector>
 
-// Where a language's audio comes from or goes to.
-//   -1: nowhere;  0..999: one channel;  1000 + k: channels k and k + 1.
+// Which channels of a device: -1 none;  0..999 one;  1000 + k: k and k + 1.
 struct Route {
   static constexpr int kNone = -1, kPair = 1000;
   static bool isPair(int r) { return r >= kPair; }
@@ -29,71 +35,95 @@ struct Route {
 struct Language {
   explicit Language(int laneIndex) : lane(laneIndex) {}
   AblautLane lane;
+
+  // Message thread.
+  juce::String sendKey, returnKey;
+
+  // Read by the audio threads: the open device's id, and the channels.
+  std::atomic<int> sendDevice{-1}, returnDevice{-1};
   std::atomic<int> sendRoute{Route::kNone}, returnRoute{Route::kNone};
 
-  // Send and receive only what has a route and a link.
+  // Send and receive only what has a device, a channel and a link.
   void updateRoles() {
     const auto s = lane.getSettings();
-    lane.setRoles(sendRoute.load() != Route::kNone && s.sendLink.isNotEmpty(),
-                  returnRoute.load() != Route::kNone && s.returnLink.isNotEmpty());
+    lane.setRoles(sendKey.isNotEmpty() && sendRoute.load() != Route::kNone && s.sendLink.isNotEmpty(),
+                  returnKey.isNotEmpty() && returnRoute.load() != Route::kNone && s.returnLink.isNotEmpty());
   }
 };
 
-class Engine : private juce::Thread, private juce::AudioIODeviceCallback {
+class Engine : private juce::AudioIODeviceCallback {
 public:
+  static constexpr double kRate = 48000.0;
+
   Engine();
   ~Engine() override;
 
   // --- Devices (message thread) ------------------------------------------------
-  void startWindows(const wasapi::Device* input, const wasapi::Device* output);
-  juce::String startAsio(const juce::String& driver); // returns an error, or empty
-  void stop();
+  struct DeviceInfo {
+    juce::String key, name;
+    enum Kind { windowsIn, loopback, windowsOut, asio } kind;
+  };
+  void scanDevices();
+  const juce::Array<DeviceInfo>& sendDevices() const { return sendList; }
+  const juce::Array<DeviceInfo>& returnDevices() const { return returnList; }
 
-  juce::StringArray asioDrivers();
-  bool asioMode() const { return asioRunning; }
-  juce::String asioStatus();
+  // Channel names of a device (numbers, or the ASIO driver's names).
+  juce::StringArray channelNames(const juce::String& key, bool input);
+  // "Running", "Off", or what went wrong.
+  juce::String deviceStatus(const juce::String& key);
+  juce::String asioDetails();
 
-  // Channel names of the current input and output (empty when closed).
-  juce::StringArray inputChannels();
-  juce::StringArray outputChannels();
-
-  wasapi::Capture capture;
-  wasapi::Render render;
+  // Where a language sends from and plays to. Opens and closes devices.
+  void setSend(Language& l, const juce::String& key, int route);
+  void setReturn(Language& l, const juce::String& key, int route);
 
   // --- Languages (message thread) ----------------------------------------------
   std::shared_ptr<Language> addLanguage();
   void removeLanguage(const std::shared_ptr<Language>& l);
-  std::vector<std::shared_ptr<Language>> languages() const;
+  std::vector<std::shared_ptr<Language>> languages() const { return *list.load(); }
 
   void connect();
   void disconnect();
   bool wantsConnection() const { return connected.load(); }
+  void closeAll();
 
   std::atomic<float> returnGain{1.0f}, bufferMs{80.0f};
 
 private:
-  static constexpr int kMaxFrames = 4800;
-  static constexpr int kTick = 480; // 10 ms at 48 kHz
+  using List = std::vector<std::shared_ptr<Language>>;
 
-  void prepare(double rate);
-  void run() override; // clock when there is no output device
-  void renderCallback(float* interleaved, int channels, int frames);
-  void process(const float* const* in, int numIn, float* const* out, int numOut, int n);
+  struct Open {
+    int id = 0;
+    std::unique_ptr<wasapi::Capture> capture;
+    std::unique_ptr<wasapi::Render> render;
+    int windowsChannels = 0;
+  };
 
-  void audioDeviceAboutToStart(juce::AudioIODevice* d) override;
+  void reconcile(); // opens what languages use, closes the rest
+  bool openDevice(const juce::String& key, Open& o);
+  void closeDevice(const juce::String& key, Open& o);
+  const DeviceInfo* find(const juce::String& key) const;
+
+  void captured(int id, const float* const* in, int numIn, int n);
+  void rendered(int id, float* interleaved, int channels, int frames);
+  void sendFrom(const List& l, int id, const float* const* in, int numIn, int n);
+  template <typename AddFn> void playTo(const List& l, int id, AddFn add, int numOut, int n);
+
+  void audioDeviceAboutToStart(juce::AudioIODevice*) override {}
   void audioDeviceStopped() override {}
   void audioDeviceIOCallbackWithContext(const float* const* in, int numIn, float* const* out, int numOut, int n,
                                         const juce::AudioIODeviceCallbackContext&) override;
 
-  juce::AudioDeviceManager asio;
-  bool asioRunning = false;
-  std::atomic<int> windowsInputs{0}; // capture channels, 0 without an input
-  double rate = wasapi::kRate;
+  juce::Array<DeviceInfo> sendList, returnList;
+  std::map<juce::String, Open> open;
+  std::map<juce::String, juce::String> errors; // key -> why it could not open
+  int nextDeviceId = 1;
 
-  juce::CriticalSection languagesLock; // the audio thread only try-locks it
-  std::vector<std::shared_ptr<Language>> list;
+  juce::AudioDeviceManager asio;
+  juce::String asioKey; // the open ASIO driver's key, or empty
+  std::atomic<int> asioId{-1};
+
+  std::atomic<std::shared_ptr<const List>> list{std::make_shared<const List>()};
   int nextLaneIndex = 0;
   std::atomic<bool> connected{false};
-
-  juce::AudioBuffer<float> inBuf{2, kMaxFrames}, outBuf{2, kMaxFrames};
 };

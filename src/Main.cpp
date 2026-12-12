@@ -63,7 +63,7 @@ private:
 class CompanionApp : public juce::JUCEApplication, private juce::Timer {
 public:
   const juce::String getApplicationName() override { return "Ablaut Companion"; }
-  const juce::String getApplicationVersion() override { return "0.2.0"; }
+  const juce::String getApplicationVersion() override { return "0.3.0"; }
   // One instance, except for the self-check, which may run next to it.
   bool moreThanOneInstanceAllowed() override { return getCommandLineParameters().contains("--snapshot"); }
 
@@ -95,13 +95,13 @@ public:
   void shutdown() override {
     stopTimer();
     save();
-    if (engine != nullptr) { // null when another instance was already running
-      engine->stop();
-      engine->disconnect();
-    }
     tray.reset();
     window.reset();
-    content.reset();
+    content.reset(); // the rows go before the languages they show
+    if (engine != nullptr) { // null when another instance was already running
+      engine->disconnect();
+      engine->closeAll();
+    }
     engine.reset();
   }
 
@@ -118,30 +118,46 @@ private:
     window->toFront(true);
   }
 
-  // --snapshot <file.png> [--asio "<driver>"]: a self-check for development.
-  // Three languages on the first playback device (or the ASIO driver) and the
-  // test event's channel list; after 3 s it renders the window and quits,
-  // without touching the saved settings.
+  // --snapshot <file.png> [--asio "<driver>"] [--connect]: a self-check for
+  // development, without touching the saved settings. Four languages on mixed
+  // devices: 1 sends from ASIO channel 1, 2 from the first playback device
+  // (left and right mixed), 3 receives on ASIO outputs 1+2, 4 sends from the
+  // first recording device. With --connect, 1 sends to the test event's
+  // test2 channel and 3 plays it back. After a few seconds it renders the
+  // window, writes the statuses next to it, and quits.
   void runSnapshot(const juce::String& commandLine) {
-    juce::XmlElement xml("AblautCompanion");
-    xml.setAttribute("event", "https://voice.silvans.ch/listen/test");
-    xml.setAttribute("autoConnect", commandLine.contains("--connect"));
-    for (int i = 0; i < 3; ++i) {
-      auto* l = xml.createNewChildElement("Language");
-      l->setAttribute("sendRoute", i);
-      l->setAttribute("returnRoute", i == 2 ? Route::kPair : Route::kNone);
-      l->setAttribute("sendLink", i == 0 ? "https://voice.silvans.ch/speak/test/test2" : "");
-      l->setAttribute("returnLink", i == 2 ? "https://voice.silvans.ch/listen/test/test2" : "");
-    }
-    content->restore(&xml);
-    if (commandLine.contains("--asio"))
-      content->selectAsio(commandLine.fromFirstOccurrenceOf("--asio", false, false)
+    const auto asioName = commandLine.fromFirstOccurrenceOf("--asio", false, false)
                               .upToFirstOccurrenceOf("--snapshot", false, false)
                               .upToFirstOccurrenceOf("--connect", false, false)
                               .trim()
-                              .unquoted());
-    else
-      content->selectFirstLoopback();
+                              .unquoted();
+    juce::String loopback, recording;
+    for (const auto& d : engine->sendDevices()) {
+      if (d.kind == Engine::DeviceInfo::loopback && loopback.isEmpty())
+        loopback = d.key;
+      if (d.kind == Engine::DeviceInfo::windowsIn && recording.isEmpty())
+        recording = d.key;
+    }
+    const juce::String asioKey = asioName.isNotEmpty() ? "asio:" + asioName : juce::String();
+
+    juce::XmlElement xml("AblautCompanion");
+    xml.setAttribute("event", "https://voice.silvans.ch/listen/test");
+    xml.setAttribute("autoConnect", commandLine.contains("--connect"));
+    auto add = [&xml](const juce::String& sendKey, int sendRoute, const juce::String& returnKey, int returnRoute,
+                      const juce::String& sendLink, const juce::String& returnLink) {
+      auto* l = xml.createNewChildElement("Language");
+      l->setAttribute("sendDevice", sendKey);
+      l->setAttribute("sendRoute", sendRoute);
+      l->setAttribute("returnDevice", returnKey);
+      l->setAttribute("returnRoute", returnRoute);
+      l->setAttribute("sendLink", sendLink);
+      l->setAttribute("returnLink", returnLink);
+    };
+    add(asioKey, 0, {}, Route::kNone, "https://voice.silvans.ch/speak/test/test2", {});
+    add(loopback, Route::kPair, {}, Route::kNone, {}, {});
+    add({}, Route::kNone, asioKey, Route::kPair, {}, "https://voice.silvans.ch/listen/test/test2");
+    add(recording, 0, {}, Route::kNone, {}, {});
+    content->restore(&xml);
 
     juce::Timer::callAfterDelay(commandLine.contains("--connect") ? 8000 : 3000, [this] {
       auto image = content->createComponentSnapshot(content->getLocalBounds(), true, 1.0f);
@@ -152,14 +168,14 @@ private:
         juce::PNGImageFormat().writeImageToStream(image, out);
       }
       juce::String info;
-      info << "inputs: " << engine->inputChannels().joinIntoString(", ") << "\n"
-           << "outputs: " << engine->outputChannels().joinIntoString(", ") << "\n"
-           << "capture: " << engine->capture.status() << "\n"
-           << "render: " << engine->render.status() << "\n"
-           << "asio: " << engine->asioStatus() << "\n";
+      info << "asio: " << engine->asioDetails() << "\n";
       for (auto& lang : engine->languages()) {
         const auto st = lang->lane.getStatus();
-        info << "language: send " << st.send << " / receive " << st.ret << "\n";
+        info << "language: send [" << lang->sendKey << " " << lang->sendRoute.load() << ": "
+             << engine->deviceStatus(lang->sendKey) << ", "
+             << engine->channelNames(lang->sendKey, true).size() << " ch] " << st.send << " / receive ["
+             << lang->returnKey << " " << lang->returnRoute.load() << ": " << engine->deviceStatus(lang->returnKey)
+             << "] " << st.ret << ", level " << lang->lane.sendLevel.load() << "\n";
       }
       file.withFileExtension("txt").replaceWithText(info);
       quit();

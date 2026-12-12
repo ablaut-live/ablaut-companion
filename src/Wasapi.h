@@ -30,32 +30,30 @@ juce::Array<Device> listOutputs(); // playback devices
 // Channel count Windows mixes this device at (0 if it can't be opened).
 int channelCount(const Device& d);
 
-// Records a device into a multichannel FIFO.
+// Records a device and hands each packet, one buffer per channel, to a
+// callback on its own thread.
 class Capture : private juce::Thread {
 public:
+  using Callback = std::function<void(const float* const* channels, int numChannels, int frames)>;
   Capture();
   ~Capture() override;
 
-  void start(const Device& d);
+  void start(const Device& d, Callback cb);
   void stop();
 
   int channels() const { return numChannels; }
-
-  // Reads up to n frames into dst[0..channels()); returns how many were read.
-  int read(float* const* dst, int n);
-  int available() const { return fifo.getNumReady(); }
-  void skip(int n);
-
   juce::String status() const;
+
 private:
   void run() override;
   bool runOnce();
   void push(const float* interleaved, int frames, bool silent);
 
+  static constexpr int kChunk = 4800;
   Device device;
   int numChannels = 0;
-  juce::AbstractFifo fifo{kRate};
-  juce::AudioBuffer<float> store{2, kRate};
+  Callback callback;
+  juce::AudioBuffer<float> chunk{2, kChunk};
   mutable juce::CriticalSection statusLock;
   juce::String statusText;
   void setStatus(const juce::String& s);

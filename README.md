@@ -17,17 +17,19 @@ Get `Ablaut-Companion-Setup.exe` from the [latest release](../../releases/latest
 
 ## Use
 
-**Driver, Audio in, Audio out**
-- **Windows audio**: *Audio in* is a microphone, a cable (for example `CABLE-C Output`, carrying a vMix bus), or, under *What a playback device plays*, any playback device. That last option records what vMix (or anything else) sends to that device, so a vMix bus routed to an output device can be sent without an extra cable. *Audio out* is any playback device, or *None* to send only. Every channel the device has can be used.
-- **ASIO**: pick an ASIO driver (for example `VB-Matrix VASIO-8`). All its input and output channels are available. Sample rate and buffer come from the driver, so it runs on the same clock as the rest of your ASIO routing.
-
 **Event link**: paste any link of the event (for example `https://<server>/listen/<event>`) and press **Load channels**. Every language row then lists the event's channels.
 
-**Languages**: one row per language, as many as you need (**Add language**, **Remove**). Each row has:
-- **Send**: a device input channel (`In 3`), or two channels mixed (`In 1+2`), and the ablaut channel it is sent to.
-- **Receive**: the ablaut channel to play and the device output channel it plays on (`Out 3`), or two channels as stereo (`Out 1+2`).
+**Languages**: one row per language, as many as you need (**Add language**, **Remove**). Each row has two lines, and each line picks its own device, so one language can come from an ASIO driver, the next from a USB interface, a virtual cable or a microphone:
+- **Send**: a device, one of its input channels (`In 3`) or two mixed (`In 1+2`), and the ablaut channel it is sent to.
+- **Receive**: the ablaut channel to play, a device, and one of its output channels (`Out 3`) or two as stereo (`Out 1+2`).
 
-Either side can be *None*. Picking an ablaut channel fills in its link; you can also paste a speaker or listener link by hand. The password fields are only needed for channels that have one. So a 16-channel input can send 16 languages, and the same window can bring other languages back on other output channels.
+The devices are:
+- **Recording devices**: microphones, USB interfaces, virtual cables (for example `CABLE-C Output`, carrying a vMix bus).
+- **What a playback device plays**: records what vMix (or anything else) sends to a playback device, so a vMix bus routed to an output can be sent without an extra cable.
+- **Playback devices**, for receiving.
+- **ASIO** drivers (for example `VB-Matrix VASIO-8`), for sending and receiving with all their channels. ASIO allows one driver per program, so only one ASIO driver can be in use at a time; any number of Windows devices can be used next to it. The driver must run at 48 kHz.
+
+Devices open when a row uses them and are shared between rows that pick the same one. Either line can be *None*. Picking an ablaut channel fills in its link; you can also paste a speaker or listener link by hand. The password fields are only needed for channels that have one. **Refresh devices** finds devices plugged in after the app started.
 
 **Connect** connects every row. **Receive level** and **Buffer** apply to everything received (raise the buffer if the dropout count in a status tooltip climbs). The app never passes audio straight from in to out, so a device can't hear itself.
 
@@ -49,7 +51,7 @@ cmake --build build --config Release --target AblautCompanion
 
 The app is in `build\out\Release`. `engine/` is the ablaut-VST3 repository as a git submodule; update it with `git submodule update --remote engine`.
 
-Self-check without touching saved settings: `"Ablaut Companion.exe" --snapshot out.png` sets up three languages on the first playback device, waits 3 seconds and writes a picture of the window plus `out.txt` with the device channels and each language's status. Add `--asio "<driver name>"` to use an ASIO driver, and `--connect` to connect to the test event on voice.silvans.ch (language 1 sends, language 3 receives it back).
+Self-check without touching saved settings: `"Ablaut Companion.exe" --snapshot out.png` sets up four languages on mixed devices (ASIO, the first playback device, the first recording device), waits a few seconds and writes a picture of the window plus `out.txt` with each language's devices and status. Add `--asio "<driver name>"` to include an ASIO driver, and `--connect` to connect to the test event on voice.silvans.ch (language 1 sends from ASIO, language 3 receives it back on ASIO).
 
 ## License
 

@@ -8,7 +8,7 @@ namespace {
 
 constexpr int kRowH = 26;
 constexpr int kGap = 6;
-constexpr int kWidth = 1200;
+constexpr int kWidth = 1400;
 const juce::String kRunKey = "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\Ablaut Companion";
 
 bool startsWithWindows() { return juce::WindowsRegistry::valueExists(kRunKey); }
@@ -22,130 +22,164 @@ void setStartWithWindows(bool on) {
     juce::WindowsRegistry::deleteValue(kRunKey);
 }
 
-void showStatus(juce::Label& l, const juce::String& s) {
-  l.setText(s, juce::dontSendNotification);
-  l.setColour(juce::Label::textColourId, statusColour(s));
-  l.setTooltip(s);
-}
-
 // Row columns, shared by the column headings and the rows.
 struct Columns {
-  static constexpr int label = 70, route = 150, channel = 170, password = 110, meter = 70, status = 150, remove = 70;
+  static constexpr int number = 36, label = 62, device = 240, route = 130, channel = 160, password = 110,
+                       meter = 60, status = 170, remove = 76;
 };
 
 } // namespace
 
 // --- One language ------------------------------------------------------------------
 
-LanguageRow::LanguageRow(std::shared_ptr<Language> lang, std::function<void()> onChange,
-                         std::function<void()> onRemove)
-    : language(std::move(lang)), changed(std::move(onChange)) {
+LanguageRow::LanguageRow(Engine& e, std::shared_ptr<Language> lang, std::function<void()> onRemove)
+    : language(std::move(lang)), engine(e) {
   number.setFont(juce::FontOptions(16.0f, juce::Font::bold));
   number.setJustificationType(juce::Justification::centred);
   addAndMakeVisible(number);
-  for (auto* l : {&sendLabel, &returnLabel}) {
-    l->setFont(juce::FontOptions(13.0f));
-    addAndMakeVisible(l);
-  }
-  for (auto* l : {&sendStatus, &returnStatus}) {
-    l->setFont(juce::FontOptions(12.0f));
-    addAndMakeVisible(l);
-  }
-
-  const auto s = language->lane.getSettings();
-  styleEditor(sendLink, "https://your-ablaut/speak/<event>/<channel>", false);
-  styleEditor(sendPassword, "password (if any)", true);
-  styleEditor(returnLink, "https://your-ablaut/listen/<event>/<channel>", false);
-  styleEditor(returnPassword, "password (if any)", true);
-  sendLink.setText(s.sendLink, false);
-  sendPassword.setText(s.speakerPassword, false);
-  returnLink.setText(s.returnLink, false);
-  returnPassword.setText(s.listenerPassword, false);
-  for (auto* t : {&sendLink, &sendPassword, &returnLink, &returnPassword}) {
-    t->onReturnKey = [this] { applySettings(); };
-    t->onFocusLost = [this] { applySettings(); };
-    addAndMakeVisible(t);
-  }
-
-  sendRoute.onChange = [this] {
-    language->sendRoute = sendRoute.getSelectedId() - 2; // ids: 1 = none, route + 2
-    applySettings();
-  };
-  returnRoute.onChange = [this] {
-    language->returnRoute = returnRoute.getSelectedId() - 2;
-    applySettings();
-  };
-  for (auto [box, link, speak] : {std::tuple{&sendChannel, &sendLink, true}, std::tuple{&returnChannel, &returnLink, false}}) {
-    box->setTextWhenNothingSelected("Channel");
-    box->setTextWhenNoChoicesAvailable("Load channels first");
-    box->onChange = [this, box = box, link = link, speak = speak] {
-      const int i = box->getSelectedId() - 1;
-      if (!event.isValid() || !juce::isPositiveAndBelow(i, eventChannels.size()))
-        return;
-      const auto& ch = eventChannels.getReference(i);
-      link->setText(speak ? event.speakLink(ch.slug) : event.listenLink(ch.slug), false);
-      applySettings();
-    };
-  }
-  for (auto* c : {&sendRoute, &returnRoute, &sendChannel, &returnChannel})
-    addAndMakeVisible(c);
-  addAndMakeVisible(sendMeter);
-  addAndMakeVisible(returnMeter);
+  sendSide.label.setText("Send", juce::dontSendNotification);
+  returnSide.label.setText("Receive", juce::dontSendNotification);
+  setUp(sendSide);
+  setUp(returnSide);
   removeButton.onClick = std::move(onRemove);
   addAndMakeVisible(removeButton);
+}
+
+void LanguageRow::setUp(Side& side) {
+  const auto s = language->lane.getSettings();
+  side.label.setFont(juce::FontOptions(13.0f));
+  side.status.setFont(juce::FontOptions(12.0f));
+  styleEditor(side.link, side.send ? "https://your-ablaut/speak/<event>/<channel>"
+                                   : "https://your-ablaut/listen/<event>/<channel>", false);
+  styleEditor(side.password, "password (if any)", true);
+  side.link.setText(side.send ? s.sendLink : s.returnLink, false);
+  side.password.setText(side.send ? s.speakerPassword : s.listenerPassword, false);
+  for (auto* t : {&side.link, &side.password}) {
+    t->onReturnKey = [this] { applySettings(); };
+    t->onFocusLost = [this] { applySettings(); };
+  }
+  side.device.onChange = [this, &side] { deviceChosen(side); };
+  side.route.onChange = [this, &side] { routeChosen(side); };
+  side.channel.setTextWhenNothingSelected("Channel");
+  side.channel.setTextWhenNoChoicesAvailable("Load channels first");
+  side.channel.onChange = [this, &side] {
+    const int i = side.channel.getSelectedId() - 1;
+    if (!event.isValid() || !juce::isPositiveAndBelow(i, eventChannels.size()))
+      return;
+    const auto& ch = eventChannels.getReference(i);
+    side.link.setText(side.send ? event.speakLink(ch.slug) : event.listenLink(ch.slug), false);
+    applySettings();
+  };
+  for (juce::Component* c : std::initializer_list<juce::Component*>{&side.label, &side.status, &side.device, &side.route,
+                                                                    &side.channel, &side.link, &side.password, &side.meter})
+    addAndMakeVisible(c);
+  fillDevices(side);
+  fillRoutes(side);
 }
 
 void LanguageRow::setNumber(int n) { number.setText(juce::String(n), juce::dontSendNotification); }
 
 void LanguageRow::applySettings() {
   AblautLane::Settings s;
-  s.sendLink = sendLink.getText().trim();
-  s.speakerPassword = sendPassword.getText();
-  s.returnLink = returnLink.getText().trim();
-  s.listenerPassword = returnPassword.getText();
+  s.sendLink = sendSide.link.getText().trim();
+  s.speakerPassword = sendSide.password.getText();
+  s.returnLink = returnSide.link.getText().trim();
+  s.listenerPassword = returnSide.password.getText();
   const auto old = language->lane.getSettings();
-  const bool linksChanged = old.sendLink != s.sendLink || old.speakerPassword != s.speakerPassword ||
-                            old.returnLink != s.returnLink || old.listenerPassword != s.listenerPassword;
+  const bool changed = old.sendLink != s.sendLink || old.speakerPassword != s.speakerPassword ||
+                       old.returnLink != s.returnLink || old.listenerPassword != s.listenerPassword;
   language->lane.setSettings(s);
   language->updateRoles();
-  if (linksChanged)
-    language->lane.reconnect();
   if (changed)
-    changed();
+    language->lane.reconnect();
+}
+
+// Device ids: 1 = none, else index in side.devices + 2.
+void LanguageRow::fillDevices(Side& side) {
+  side.devices = side.send ? engine.sendDevices() : engine.returnDevices();
+  auto& box = side.device;
+  box.clear(juce::dontSendNotification);
+  box.addItem("None", 1);
+  int lastKind = -1;
+  for (int i = 0; i < side.devices.size(); ++i) {
+    const auto& d = side.devices.getReference(i);
+    if (d.kind != lastKind) {
+      box.addSectionHeading(d.kind == Engine::DeviceInfo::windowsIn    ? "Recording devices"
+                            : d.kind == Engine::DeviceInfo::loopback   ? "What a playback device plays"
+                            : d.kind == Engine::DeviceInfo::windowsOut ? "Playback devices"
+                                                                       : "ASIO (one driver at a time)");
+      lastKind = d.kind;
+    }
+    box.addItem(d.kind == Engine::DeviceInfo::loopback ? "Playback: " + d.name : d.name, i + 2);
+    if (d.key == key(side))
+      box.setSelectedId(i + 2, juce::dontSendNotification);
+  }
+  if (key(side).isEmpty())
+    box.setSelectedId(1, juce::dontSendNotification);
+  else if (box.getSelectedId() == 0)
+    box.setTextWhenNothingSelected("Device not found");
 }
 
 // Route ids: 1 = none, else route + 2 (see Route).
-void LanguageRow::fillRoutes(juce::ComboBox& box, const juce::StringArray& names, bool input, int wanted) {
+void LanguageRow::fillRoutes(Side& side) {
+  const auto names = engine.channelNames(key(side), side.send);
+  side.shownNames = names;
+  auto& box = side.route;
+  const int wanted = route(side);
   box.clear(juce::dontSendNotification);
   box.addItem("None", 1);
-  const juce::String prefix = input ? "In " : "Out ";
-  for (int ch = 0; ch < names.size(); ++ch) {
-    const auto label = names[ch] == juce::String(ch + 1) ? prefix + names[ch] : prefix + juce::String(ch + 1) + "  " + names[ch];
-    box.addItem(label, ch + 2);
-  }
+  const juce::String prefix = side.send ? "In " : "Out ";
+  for (int ch = 0; ch < names.size(); ++ch)
+    box.addItem(names[ch] == juce::String(ch + 1) ? prefix + names[ch]
+                                                   : prefix + juce::String(ch + 1) + "  " + names[ch],
+                ch + 2);
   if (names.size() >= 2) {
-    box.addSectionHeading(input ? "Two channels, mixed" : "Two channels, stereo");
+    box.addSectionHeading(side.send ? "Two channels, mixed" : "Two channels, stereo");
     for (int ch = 0; ch + 1 < names.size(); ch += 2)
       box.addItem(prefix + juce::String(ch + 1) + "+" + juce::String(ch + 2), Route::kPair + ch + 2);
   }
   box.setSelectedId(wanted + 2, juce::dontSendNotification);
-  if (box.getSelectedId() == 0) // the device has fewer channels now
-    box.setTextWhenNothingSelected(Route::isPair(wanted) ? prefix + juce::String(Route::first(wanted) + 1) + "+" +
-                                                               juce::String(Route::first(wanted) + 2) + " (not available)"
-                                                         : prefix + juce::String(wanted + 1) + " (not available)");
+  if (box.getSelectedId() == 0 && wanted != Route::kNone && names.size() > 0) // the device has fewer channels
+    box.setTextWhenNothingSelected(prefix + juce::String(Route::first(wanted) + 1) + " (not available)");
+  else
+    box.setTextWhenNothingSelected({});
+  box.setEnabled(key(side).isNotEmpty());
 }
 
-void LanguageRow::setDeviceChannels(const juce::StringArray& ins, const juce::StringArray& outs) {
-  fillRoutes(sendRoute, ins, true, language->sendRoute.load());
-  fillRoutes(returnRoute, outs, false, language->returnRoute.load());
+void LanguageRow::deviceChosen(Side& side) {
+  const int i = side.device.getSelectedId() - 2;
+  const auto newKey = juce::isPositiveAndBelow(i, side.devices.size()) ? side.devices.getReference(i).key : juce::String();
+  // Keep the channel when switching devices; a first device starts on channel 1.
+  const int r = route(side) != Route::kNone ? route(side) : 0;
+  if (side.send)
+    engine.setSend(*language, newKey, r);
+  else
+    engine.setReturn(*language, newKey, r);
+  fillRoutes(side);
 }
 
-void LanguageRow::fillChannels(juce::ComboBox& box, const juce::TextEditor& link, bool speak) {
+void LanguageRow::routeChosen(Side& side) {
+  const int r = side.route.getSelectedId() - 2;
+  if (side.send)
+    engine.setSend(*language, language->sendKey, r);
+  else
+    engine.setReturn(*language, language->returnKey, r);
+}
+
+void LanguageRow::refreshDevices() {
+  fillDevices(sendSide);
+  fillDevices(returnSide);
+  fillRoutes(sendSide);
+  fillRoutes(returnSide);
+}
+
+void LanguageRow::fillChannels(Side& side) {
+  auto& box = side.channel;
   box.clear(juce::dontSendNotification);
-  const auto current = ablaut::parseChannelLink(link.getText());
+  const auto current = ablaut::parseChannelLink(side.link.getText());
   for (int k = 0; k < eventChannels.size(); ++k) {
     const auto& ch = eventChannels.getReference(k);
-    if (speak ? ch.speakerPage : ch.listenerPage)
+    if (side.send ? ch.speakerPage : ch.listenerPage)
       box.addItem(ch.displayName(), k + 1);
     if (current.isValid() && current.eventSlug == event.eventSlug && current.channelSlug == ch.slug)
       box.setSelectedId(k + 1, juce::dontSendNotification);
@@ -155,25 +189,39 @@ void LanguageRow::fillChannels(juce::ComboBox& box, const juce::TextEditor& link
 void LanguageRow::setEventChannels(const ablaut::EventLink& e, const juce::Array<ablaut::EventChannel>& list) {
   event = e;
   eventChannels = list;
-  fillChannels(sendChannel, sendLink, true);
-  fillChannels(returnChannel, returnLink, false);
+  fillChannels(sendSide);
+  fillChannels(returnSide);
 }
 
 void LanguageRow::refreshStatus() {
   auto& lane = language->lane;
   const auto st = lane.getStatus();
   const auto links = lane.getSettings();
-  const bool sends = language->sendRoute.load() != Route::kNone && links.sendLink.isNotEmpty();
-  const bool receives = language->returnRoute.load() != Route::kNone && links.returnLink.isNotEmpty();
-  sendStatus.setText(sends ? st.send : "Off", juce::dontSendNotification);
-  sendStatus.setColour(juce::Label::textColourId, sends ? stateColour(st.sendState) : kText);
-  returnStatus.setText(receives ? st.ret : "Off", juce::dontSendNotification);
-  returnStatus.setColour(juce::Label::textColourId, receives ? stateColour(st.returnState) : kText);
-  sendStatus.setTooltip(st.send);
-  returnStatus.setTooltip(st.ret + ", buffer " + juce::String(lane.returnBufferedMs.load()) + " ms, " +
-                          juce::String(lane.returnUnderruns.load()) + " dropouts");
-  sendMeter.setLevel(lane.sendLevel.load());
-  returnMeter.setLevel(lane.returnLevel.load());
+  for (auto* side : {&sendSide, &returnSide}) {
+    // A device that just opened (or changed) brings its channel names.
+    if (engine.channelNames(key(*side), side->send) != side->shownNames)
+      fillRoutes(*side);
+    const auto deviceStatus = engine.deviceStatus(key(*side));
+    const bool on = key(*side).isNotEmpty() && route(*side) != Route::kNone &&
+                    (side->send ? links.sendLink : links.returnLink).isNotEmpty();
+    juce::String text;
+    juce::Colour colour = kText;
+    if (key(*side).isNotEmpty() && deviceStatus != "Running") {
+      text = deviceStatus;
+      colour = statusColour(deviceStatus);
+    } else if (!on) {
+      text = "Off";
+    } else {
+      text = side->send ? st.send : st.ret;
+      colour = stateColour(side->send ? st.sendState : st.returnState);
+    }
+    side->status.setText(text, juce::dontSendNotification);
+    side->status.setColour(juce::Label::textColourId, colour);
+    side->status.setTooltip(side->send ? text
+                                       : text + ", buffer " + juce::String(lane.returnBufferedMs.load()) + " ms, " +
+                                             juce::String(lane.returnUnderruns.load()) + " dropouts");
+    side->meter.setLevel(side->send ? lane.sendLevel.load() : lane.returnLevel.load());
+  }
 }
 
 void LanguageRow::paint(juce::Graphics& g) {
@@ -183,28 +231,27 @@ void LanguageRow::paint(juce::Graphics& g) {
 
 void LanguageRow::resized() {
   auto r = getLocalBounds().reduced(0, kGap);
-  number.setBounds(r.removeFromLeft(40));
-  removeButton.setBounds(r.removeFromRight(Columns::remove).withSizeKeepingCentre(Columns::remove - 8, kRowH));
+  number.setBounds(r.removeFromLeft(Columns::number));
+  removeButton.setBounds(r.removeFromRight(Columns::remove).withSizeKeepingCentre(Columns::remove - 10, kRowH));
   r.removeFromRight(kGap);
-  auto line = [&r](juce::Label& label, juce::ComboBox& route, juce::ComboBox& channel, juce::TextEditor& link,
-                   juce::TextEditor& pw, Meter& meter, juce::Label& status) {
+  for (auto* side : {&sendSide, &returnSide}) {
     auto l = r.removeFromTop(kRowH);
-    label.setBounds(l.removeFromLeft(Columns::label));
-    route.setBounds(l.removeFromLeft(Columns::route).reduced(0, 1));
+    side->label.setBounds(l.removeFromLeft(Columns::label));
+    side->device.setBounds(l.removeFromLeft(Columns::device).reduced(0, 1));
     l.removeFromLeft(kGap);
-    channel.setBounds(l.removeFromLeft(Columns::channel).reduced(0, 1));
+    side->route.setBounds(l.removeFromLeft(Columns::route).reduced(0, 1));
     l.removeFromLeft(kGap);
-    status.setBounds(l.removeFromRight(Columns::status));
+    side->channel.setBounds(l.removeFromLeft(Columns::channel).reduced(0, 1));
+    l.removeFromLeft(kGap);
+    side->status.setBounds(l.removeFromRight(Columns::status));
     l.removeFromRight(kGap);
-    meter.setBounds(l.removeFromRight(Columns::meter).reduced(0, 8));
+    side->meter.setBounds(l.removeFromRight(Columns::meter).reduced(0, 8));
     l.removeFromRight(kGap);
-    pw.setBounds(l.removeFromRight(Columns::password));
+    side->password.setBounds(l.removeFromRight(Columns::password));
     l.removeFromRight(kGap);
-    link.setBounds(l);
+    side->link.setBounds(l);
     r.removeFromTop(kGap);
-  };
-  line(sendLabel, sendRoute, sendChannel, sendLink, sendPassword, sendMeter, sendStatus);
-  line(returnLabel, returnRoute, returnChannel, returnLink, returnPassword, returnMeter, returnStatus);
+  }
 }
 
 // --- Window ------------------------------------------------------------------------
@@ -230,20 +277,16 @@ MainComponent::MainComponent(Engine& e) : engine(e) {
   startWithWindows.onClick = [this] { setStartWithWindows(startWithWindows.getToggleState()); };
   addAndMakeVisible(startWithWindows);
 
-  for (auto* l : {&driverLabel, &inputLabel, &outputLabel, &eventLabel, &gainLabel, &bufferLabel})
-    l->setFont(juce::FontOptions(13.0f)), addAndMakeVisible(l);
-  for (auto* l : {&inputStatus, &outputStatus, &eventStatus})
-    l->setFont(juce::FontOptions(12.0f)), addAndMakeVisible(l);
-  driverBox.addItem("Windows audio", kWindows);
-  driverBox.addItem("ASIO", kAsio);
-  driverBox.setSelectedId(kWindows, juce::dontSendNotification);
-  driverBox.onChange = [this] { refreshDevices(); };
-  inputBox.onChange = [this] { applyDevices(); };
-  outputBox.onChange = [this] { applyDevices(); };
-  for (auto* c : {&driverBox, &inputBox, &outputBox})
-    addAndMakeVisible(c);
-  refreshButton.onClick = [this] { refreshDevices(); };
-  addAndMakeVisible(refreshButton);
+  for (auto* l : {&eventLabel, &gainLabel, &bufferLabel}) {
+    l->setFont(juce::FontOptions(13.0f));
+    addAndMakeVisible(l);
+  }
+  for (auto* l : {&eventStatus, &asioInfo}) {
+    l->setFont(juce::FontOptions(12.0f));
+    addAndMakeVisible(l);
+  }
+  asioInfo.setColour(juce::Label::textColourId, kHint);
+  asioInfo.setJustificationType(juce::Justification::centredRight);
 
   styleEditor(eventLink, "https://your-ablaut/listen/<event>", false);
   eventLink.onReturnKey = [this] { loadChannels(); };
@@ -253,11 +296,13 @@ MainComponent::MainComponent(Engine& e) : engine(e) {
 
   languagesTitle.setFont(juce::FontOptions(12.0f, juce::Font::bold));
   addAndMakeVisible(languagesTitle);
-  for (auto* l : {&headRoute, &headChannel, &headLink, &headPassword, &headLevel}) {
+  for (auto* l : {&headDevice, &headRoute, &headChannel, &headLink, &headPassword, &headLevel}) {
     l->setFont(juce::FontOptions(12.0f));
     l->setColour(juce::Label::textColourId, kHint);
     addAndMakeVisible(l);
   }
+  refreshButton.onClick = [this] { refreshDevices(); };
+  addAndMakeVisible(refreshButton);
   addButton.onClick = [this] { addLanguage(nullptr); };
   addAndMakeVisible(addButton);
   viewport.setViewedComponent(&rowHolder, false);
@@ -278,12 +323,13 @@ MainComponent::MainComponent(Engine& e) : engine(e) {
     addAndMakeVisible(sl);
   }
 
-  setSize(kWidth, 720);
+  setSize(kWidth, 640);
   startTimerHz(15);
 }
 
 MainComponent::~MainComponent() {
   stopTimer();
+  rows.clear();
   setLookAndFeel(nullptr);
 }
 
@@ -291,21 +337,33 @@ MainComponent::~MainComponent() {
 
 void MainComponent::restore(const juce::XmlElement* xml) {
   if (xml != nullptr) {
-    wantedInput = xml->getStringAttribute("input");
-    wantedOutput = xml->getStringAttribute("output");
-    wantedAsio = xml->getStringAttribute("asioDriver");
-    driverBox.setSelectedId(xml->getStringAttribute("driver") == "asio" ? kAsio : kWindows,
-                            juce::dontSendNotification);
     eventLink.setText(xml->getStringAttribute("event"), false);
     autoConnectBox.setToggleState(xml->getBoolAttribute("autoConnect"), juce::dontSendNotification);
     gain.setValue(xml->getDoubleAttribute("gainDb", 0.0), juce::sendNotificationSync);
     buffer.setValue(xml->getDoubleAttribute("bufferMs", 80.0), juce::sendNotificationSync);
-    for (auto* l : xml->getChildWithTagNameIterator("Language"))
-      addLanguage(l);
+
+    // 0.2.0 had one device pair for every language.
+    juce::String oldSend, oldReturn;
+    if (xml->getStringAttribute("driver") == "asio") {
+      if (xml->getStringAttribute("asioDriver").isNotEmpty())
+        oldSend = oldReturn = "asio:" + xml->getStringAttribute("asioDriver");
+    } else {
+      if (xml->getStringAttribute("input").isNotEmpty())
+        oldSend = "in:" + xml->getStringAttribute("input");
+      if (xml->getStringAttribute("output").isNotEmpty())
+        oldReturn = "out:" + xml->getStringAttribute("output");
+    }
+    for (auto* l : xml->getChildWithTagNameIterator("Language")) {
+      juce::XmlElement copy(*l);
+      if (!copy.hasAttribute("sendDevice"))
+        copy.setAttribute("sendDevice", oldSend);
+      if (!copy.hasAttribute("returnDevice"))
+        copy.setAttribute("returnDevice", oldReturn);
+      addLanguage(&copy);
+    }
   }
   if (rows.empty())
     addLanguage(nullptr);
-  refreshDevices();
   if (eventLink.getText().isNotEmpty())
     loadChannels();
   if (autoConnect())
@@ -314,10 +372,6 @@ void MainComponent::restore(const juce::XmlElement* xml) {
 
 std::unique_ptr<juce::XmlElement> MainComponent::store() const {
   auto xml = std::make_unique<juce::XmlElement>("AblautCompanion");
-  xml->setAttribute("driver", asioMode() ? "asio" : "windows");
-  xml->setAttribute("input", wantedInput);
-  xml->setAttribute("output", wantedOutput);
-  xml->setAttribute("asioDriver", wantedAsio);
   xml->setAttribute("event", eventLink.getText().trim());
   xml->setAttribute("autoConnect", autoConnect());
   xml->setAttribute("gainDb", gain.getValue());
@@ -326,7 +380,9 @@ std::unique_ptr<juce::XmlElement> MainComponent::store() const {
     auto& lang = *row->language;
     const auto s = lang.lane.getSettings();
     auto* l = xml->createNewChildElement("Language");
+    l->setAttribute("sendDevice", lang.sendKey);
     l->setAttribute("sendRoute", lang.sendRoute.load());
+    l->setAttribute("returnDevice", lang.returnKey);
     l->setAttribute("returnRoute", lang.returnRoute.load());
     l->setAttribute("sendLink", s.sendLink);
     l->setAttribute("speakerPassword", s.speakerPassword);
@@ -340,46 +396,56 @@ std::unique_ptr<juce::XmlElement> MainComponent::store() const {
 
 void MainComponent::addLanguage(const juce::XmlElement* saved) {
   auto lang = engine.addLanguage();
+  juce::String sendKey, returnKey;
+  int sendRoute = Route::kNone, returnRoute = Route::kNone;
   if (saved != nullptr) {
-    lang->sendRoute = saved->getIntAttribute("sendRoute", Route::kNone);
-    lang->returnRoute = saved->getIntAttribute("returnRoute", Route::kNone);
+    sendKey = saved->getStringAttribute("sendDevice");
+    returnKey = saved->getStringAttribute("returnDevice");
+    sendRoute = saved->getIntAttribute("sendRoute", Route::kNone);
+    returnRoute = saved->getIntAttribute("returnRoute", Route::kNone);
     AblautLane::Settings s;
     s.sendLink = saved->getStringAttribute("sendLink");
     s.speakerPassword = saved->getStringAttribute("speakerPassword");
     s.returnLink = saved->getStringAttribute("returnLink");
     s.listenerPassword = saved->getStringAttribute("listenerPassword");
     lang->lane.setSettings(s);
-  } else {
-    // A new language sends from the next free input channel.
-    const int next = (int)rows.size();
-    lang->sendRoute = next < shownInputs.size() ? next : Route::kNone;
+  } else if (!rows.empty()) {
+    // A new language starts on the previous one's devices, one channel on.
+    auto& prev = *rows.back()->language;
+    sendKey = prev.sendKey;
+    returnKey = prev.returnKey;
+    const int s = prev.sendRoute.load();
+    if (sendKey.isNotEmpty() && s != Route::kNone) {
+      const int next = Route::isPair(s) ? s + 2 : s + 1;
+      const int count = engine.channelNames(sendKey, true).size();
+      sendRoute = Route::first(next) + (Route::isPair(next) ? 1 : 0) < count ? next : Route::kNone;
+    }
   }
-  lang->updateRoles();
+  if (sendKey.isEmpty() && returnKey.isEmpty())
+    lang->updateRoles();
+  if (sendKey.isNotEmpty())
+    engine.setSend(*lang, sendKey, sendRoute);
+  if (returnKey.isNotEmpty())
+    engine.setReturn(*lang, returnKey, returnRoute);
 
-  auto real = std::make_unique<LanguageRow>(lang, [] {}, [this, lang] {
-    for (auto& r : rows)
-      if (r->language == lang) {
-        removeLanguage(r.get());
-        return;
-      }
+  auto row = std::make_unique<LanguageRow>(engine, lang, [this, lang] {
+    // After the click: the button belongs to the row that goes away.
+    juce::MessageManager::callAsync([safe = juce::Component::SafePointer<MainComponent>(this), lang] {
+      if (safe != nullptr)
+        safe->removeLanguage(lang);
+    });
   });
-  real->setDeviceChannels(shownInputs, shownOutputs);
-  real->setEventChannels(loadedEvent, channels);
-  rowHolder.addAndMakeVisible(*real);
-  rows.push_back(std::move(real));
+  row->setEventChannels(loadedEvent, channels);
+  rowHolder.addAndMakeVisible(*row);
+  rows.push_back(std::move(row));
   layoutRows();
 }
 
-void MainComponent::removeLanguage(LanguageRow* row) {
+void MainComponent::removeLanguage(const std::shared_ptr<Language>& lang) {
   for (auto it = rows.begin(); it != rows.end(); ++it)
-    if (it->get() == row) {
-      auto lang = row->language;
-      // Let the button's click finish before the row goes away.
-      auto owned = std::shared_ptr<LanguageRow>(it->release());
+    if ((*it)->language == lang) {
       rows.erase(it);
-      rowHolder.removeChildComponent(owned.get());
       engine.removeLanguage(lang);
-      juce::MessageManager::callAsync([owned] {});
       layoutRows();
       return;
     }
@@ -396,96 +462,13 @@ void MainComponent::layoutRows() {
   rowHolder.setSize(w, juce::jmax(0, y - kGap));
 }
 
-// --- Devices -----------------------------------------------------------------------
-
 void MainComponent::refreshDevices() {
-  const bool a = asioMode();
-  outputBox.setEnabled(!a);
-  inputBox.clear(juce::dontSendNotification);
-  outputBox.clear(juce::dontSendNotification);
-  if (a) {
-    asioDrivers = engine.asioDrivers();
-    inputBox.setTextWhenNoChoicesAvailable("No ASIO drivers found");
-    inputBox.setTextWhenNothingSelected("Choose an ASIO driver");
-    for (int i = 0; i < asioDrivers.size(); ++i) {
-      inputBox.addItem(asioDrivers[i], i + 1);
-      if (asioDrivers[i] == wantedAsio)
-        inputBox.setSelectedId(i + 1, juce::dontSendNotification);
-    }
-    outputBox.setTextWhenNothingSelected("Same ASIO driver");
-  } else {
-    inputs = wasapi::listInputs();
-    outputs = wasapi::listOutputs();
-    inputBox.setTextWhenNothingSelected("Choose a microphone, cable or playback device");
-    bool loopbackHeader = false;
-    for (int i = 0; i < inputs.size(); ++i) {
-      if (inputs[i].loopback && !loopbackHeader) {
-        inputBox.addSectionHeading("What a playback device plays");
-        loopbackHeader = true;
-      }
-      inputBox.addItem(inputs[i].label(), i + 1);
-      if (inputs[i].key() == wantedInput)
-        inputBox.setSelectedId(i + 1, juce::dontSendNotification);
-    }
-    outputBox.addItem("None (send only)", 1);
-    outputBox.setSelectedId(1, juce::dontSendNotification);
-    for (int i = 0; i < outputs.size(); ++i) {
-      outputBox.addItem(outputs[i].name, i + 2);
-      if (outputs[i].key() == wantedOutput)
-        outputBox.setSelectedId(i + 2, juce::dontSendNotification);
-    }
+  engine.scanDevices();
+  for (auto& row : rows) {
+    // Devices that were missing may be back.
+    engine.setSend(*row->language, row->language->sendKey, row->language->sendRoute.load());
+    row->refreshDevices();
   }
-  applyDevices();
-}
-
-void MainComponent::applyDevices() {
-  asioError.clear();
-  if (asioMode()) {
-    const int d = inputBox.getSelectedId() - 1;
-    if (juce::isPositiveAndBelow(d, asioDrivers.size())) {
-      wantedAsio = asioDrivers[d];
-      outputBox.setTextWhenNothingSelected(wantedAsio);
-      asioError = engine.startAsio(wantedAsio);
-    } else {
-      engine.stop();
-    }
-  } else {
-    const int i = inputBox.getSelectedId() - 1, o = outputBox.getSelectedId() - 2;
-    const auto in = juce::isPositiveAndBelow(i, inputs.size()) ? inputs[i] : wasapi::Device{};
-    const auto out = juce::isPositiveAndBelow(o, outputs.size()) ? outputs[o] : wasapi::Device{};
-    if (inputBox.getSelectedId() > 0)
-      wantedInput = in.key();
-    wantedOutput = out.key();
-    engine.startWindows(in.id.isNotEmpty() ? &in : nullptr, out.id.isNotEmpty() ? &out : nullptr);
-  }
-  updateDeviceChannels();
-}
-
-// The channel lists follow the open devices (the output opens on its thread).
-void MainComponent::updateDeviceChannels() {
-  const auto ins = engine.inputChannels(), outs = engine.outputChannels();
-  if (ins == shownInputs && outs == shownOutputs)
-    return;
-  shownInputs = ins;
-  shownOutputs = outs;
-  for (auto& row : rows)
-    row->setDeviceChannels(ins, outs);
-}
-
-void MainComponent::selectFirstLoopback() {
-  driverBox.setSelectedId(kWindows, juce::sendNotificationSync);
-  for (int i = 0; i < inputs.size(); ++i)
-    if (inputs[i].loopback) {
-      inputBox.setSelectedId(i + 1, juce::sendNotificationSync);
-      return;
-    }
-}
-
-void MainComponent::selectAsio(const juce::String& driver) {
-  driverBox.setSelectedId(kAsio, juce::sendNotificationSync);
-  const int i = asioDrivers.indexOf(driver);
-  if (i >= 0)
-    inputBox.setSelectedId(i + 1, juce::sendNotificationSync);
 }
 
 // --- Event -------------------------------------------------------------------------
@@ -514,7 +497,8 @@ void MainComponent::loadChannels() {
       }
       safe->loadedEvent = event;
       safe->channels = list.channels;
-      safe->eventStatus.setText(juce::String(list.channels.size()) + (list.channels.size() == 1 ? " channel" : " channels"),
+      safe->eventStatus.setText(juce::String(list.channels.size()) +
+                                    (list.channels.size() == 1 ? " channel" : " channels"),
                                 juce::dontSendNotification);
       safe->eventStatus.setColour(juce::Label::textColourId, kOk);
       for (auto& row : safe->rows)
@@ -526,19 +510,10 @@ void MainComponent::loadChannels() {
 // --- Status ------------------------------------------------------------------------
 
 void MainComponent::timerCallback() {
-  updateDeviceChannels();
-  if (asioMode()) {
-    const bool open = inputBox.getSelectedId() > 0 && asioError.isEmpty() && engine.asioMode();
-    showStatus(inputStatus, asioError.isNotEmpty() ? asioError : open ? "Running" : "Off");
-    inputStatus.setTooltip(open ? engine.asioStatus() : asioError);
-    showStatus(outputStatus, open ? "Running" : "Off");
-  } else {
-    showStatus(inputStatus, inputBox.getSelectedId() > 0 ? engine.capture.status() : "Off");
-    showStatus(outputStatus, outputBox.getSelectedId() > 1 ? engine.render.status() : "Off");
-  }
   for (auto& row : rows)
     row->refreshStatus();
   connectButton.setButtonText(engine.wantsConnection() ? "Disconnect" : "Connect");
+  asioInfo.setText(engine.asioDetails(), juce::dontSendNotification);
 }
 
 // --- Layout ------------------------------------------------------------------------
@@ -572,33 +547,19 @@ void MainComponent::resized() {
   title.setBounds(top);
   r.removeFromTop(12);
 
-  constexpr int labelW = 110, sideW = 150, statusW = 160;
-  auto deviceRow = [&r](juce::Label& label, juce::Component& box, juce::Component* side, juce::Label* status) {
-    auto l = r.removeFromTop(kRowH);
-    label.setBounds(l.removeFromLeft(labelW));
-    if (status != nullptr)
-      status->setBounds(l.removeFromRight(statusW));
-    l.removeFromRight(kGap);
-    if (side != nullptr)
-      side->setBounds(l.removeFromRight(sideW).reduced(0, 1));
-    l.removeFromRight(kGap);
-    box.setBounds(l.reduced(0, 1));
-    r.removeFromTop(kGap);
-  };
   {
     auto l = r.removeFromTop(kRowH);
-    driverLabel.setBounds(l.removeFromLeft(labelW));
-    driverBox.setBounds(l.removeFromLeft(200).reduced(0, 1));
-    r.removeFromTop(kGap);
+    eventLabel.setBounds(l.removeFromLeft(Columns::number + Columns::label));
+    eventStatus.setBounds(l.removeFromRight(Columns::status + Columns::remove + kGap));
+    l.removeFromRight(kGap);
+    loadButton.setBounds(l.removeFromRight(150).reduced(0, 1));
+    l.removeFromRight(kGap);
+    eventLink.setBounds(l.reduced(0, 1));
   }
-  deviceRow(inputLabel, inputBox, &refreshButton, &inputStatus);
-  deviceRow(outputLabel, outputBox, nullptr, &outputStatus);
-  deviceRow(eventLabel, eventLink, &loadButton, &eventStatus);
-  r.removeFromTop(16);
+  r.removeFromTop(20);
 
-  // Bottom: receive controls.
   auto bottom = r.removeFromBottom(kRowH);
-  gainLabel.setBounds(bottom.removeFromLeft(labelW));
+  gainLabel.setBounds(bottom.removeFromLeft(110));
   gain.setBounds(bottom.removeFromLeft(bottom.getWidth() / 2 - 20));
   bottom.removeFromLeft(40);
   bufferLabel.setBounds(bottom.removeFromLeft(70));
@@ -608,7 +569,14 @@ void MainComponent::resized() {
   auto head = r.removeFromTop(kRowH);
   languagesTitle.setBounds(head.removeFromLeft(110));
   addButton.setBounds(head.removeFromRight(130).reduced(0, 1));
-  auto cols = r.removeFromTop(20).withTrimmedLeft(40 + Columns::label).withTrimmedRight(Columns::remove + kGap);
+  head.removeFromRight(kGap);
+  refreshButton.setBounds(head.removeFromRight(150).reduced(0, 1));
+  head.removeFromRight(kGap);
+  asioInfo.setBounds(head);
+
+  auto cols = r.removeFromTop(20).withTrimmedLeft(Columns::number + Columns::label).withTrimmedRight(Columns::remove + kGap);
+  headDevice.setBounds(cols.removeFromLeft(Columns::device));
+  cols.removeFromLeft(kGap);
   headRoute.setBounds(cols.removeFromLeft(Columns::route));
   cols.removeFromLeft(kGap);
   headChannel.setBounds(cols.removeFromLeft(Columns::channel));
