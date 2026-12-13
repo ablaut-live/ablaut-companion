@@ -31,7 +31,7 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          $version = if ("${{ github.ref }}" -like "refs/tags/v*") { "${{ github.ref_name }}".Substring(1) } else { "0.4.1-dev" }
+          $version = if ("${{ github.ref }}" -like "refs/tags/v*") { "${{ github.ref_name }}".Substring(1) } else { "0.4.2-dev" }
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=$version" installer/companion.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Move-Item dist/Ablaut-Companion-Setup-*.exe dist/Ablaut-Companion-Setup.exe

@@ -45,15 +45,25 @@ LanguageRow::LanguageRow(Engine& e, std::shared_ptr<Language> lang, std::functio
   videoStatus.setFont(juce::FontOptions(12.0f));
   videoHint.setFont(juce::FontOptions(12.0f));
   videoHint.setColour(juce::Label::textColourId, kHint);
-  videoHint.setText("Sent with the Send line, to its ablaut channel. The website shows it on channels with video turned on.",
-                    juce::dontSendNotification);
+  videoHint.setText("Sent to the Send line's ablaut channel.", juce::dontSendNotification);
+  syncLabel.setFont(juce::FontOptions(13.0f));
+  syncLabel.setJustificationType(juce::Justification::centredRight);
+  sync.setRange(-Language::kMaxVideoDelayMs, Language::kMaxAudioDelayMs, 10);
+  sync.setValue(language->syncMs.load(), juce::dontSendNotification);
+  sync.setSliderStyle(juce::Slider::LinearHorizontal);
+  sync.setTextBoxStyle(juce::Slider::TextBoxRight, false, 70, 20);
+  sync.setTextValueSuffix(" ms");
+  sync.setDoubleClickReturnValue(true, 0.0);
+  sync.setTooltip("Lines the sound up with the picture. Above 0 the sound waits, below 0 the video waits. "
+                  "Watch the listener page and move it until lips and voice match. Double-click for 0.");
+  sync.onValueChange = [this] { language->syncMs = (int)sync.getValue(); };
   videoBox.onChange = [this] {
     const int i = videoBox.getSelectedId() - 2;
     engine.setVideo(*language, juce::isPositiveAndBelow(i, videoDevices.size()) ? videoDevices.getReference(i).key
                                                                                  : juce::String());
   };
   fillVideo();
-  for (auto* c : std::initializer_list<juce::Component*>{&videoLabel, &videoHint, &videoStatus, &videoBox})
+  for (auto* c : std::initializer_list<juce::Component*>{&videoLabel, &videoHint, &videoStatus, &videoBox, &syncLabel, &sync})
     addAndMakeVisible(c);
   removeButton.onClick = std::move(onRemove);
   addAndMakeVisible(removeButton);
@@ -292,6 +302,9 @@ void LanguageRow::resized() {
   l.removeFromLeft(kGap);
   videoStatus.setBounds(l.removeFromRight(Columns::status));
   l.removeFromRight(kGap + Columns::meter + kGap);
+  sync.setBounds(l.removeFromRight(Columns::password + kGap + 200));
+  syncLabel.setBounds(l.removeFromRight(50));
+  l.removeFromRight(kGap);
   videoHint.setBounds(l);
 }
 
@@ -432,6 +445,7 @@ std::unique_ptr<juce::XmlElement> MainComponent::store() const {
     l->setAttribute("returnDevice", lang.returnKey);
     l->setAttribute("returnRoute", lang.returnRoute.load());
     l->setAttribute("videoDevice", lang.videoKey);
+    l->setAttribute("syncMs", lang.syncMs.load());
     l->setAttribute("sendLink", s.sendLink);
     l->setAttribute("speakerPassword", s.speakerPassword);
     l->setAttribute("returnLink", s.returnLink);
@@ -475,6 +489,8 @@ void MainComponent::addLanguage(const juce::XmlElement* saved) {
     engine.setSend(*lang, sendKey, sendRoute);
   if (returnKey.isNotEmpty())
     engine.setReturn(*lang, returnKey, returnRoute);
+  if (saved != nullptr)
+    lang->syncMs = juce::jlimit(-Language::kMaxVideoDelayMs, Language::kMaxAudioDelayMs, saved->getIntAttribute("syncMs"));
   if (saved != nullptr && saved->getStringAttribute("videoDevice").isNotEmpty())
     engine.setVideo(*lang, saved->getStringAttribute("videoDevice"));
 

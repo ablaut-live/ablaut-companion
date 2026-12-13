@@ -58,6 +58,8 @@ private:
   Side sendSide{true}, returnSide{false};
   juce::Label videoLabel{{}, "Video"}, videoHint, videoStatus;
   juce::ComboBox videoBox;
+  juce::Label syncLabel{{}, "Sync"};
+  juce::Slider sync;
   juce::Array<Engine::DeviceInfo> videoDevices; // as listed in videoBox
   juce::TextButton removeButton{"Remove"};
 };

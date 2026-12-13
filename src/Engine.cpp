@@ -300,13 +300,27 @@ void Engine::sendFrom(const List& l, int id, const float* const* in, int numIn, 
     const int c = Route::first(s);
     if (s == Route::kNone || c >= numIn) {
       lang->lane.sendLevel = 0.0f;
-    } else if (Route::isPair(s) && c + 1 < numIn) {
-      const float* a = in[c];
-      const float* b = in[c + 1];
-      lang->lane.writeSend(n, [a, b](int i) { return 0.5f * (a[i] + b[i]); });
-    } else {
-      const float* a = in[c];
-      lang->lane.writeSend(n, [a](int i) { return a[i]; });
+      continue;
+    }
+    const float* a = in[c];
+    const float* b = Route::isPair(s) && c + 1 < numIn ? in[c + 1] : nullptr;
+    const int delay = juce::jlimit(0, (int)lang->delayLine.size() - 1, lang->syncMs.load() * 48);
+    auto& line = lang->delayLine;
+    const int size = (int)line.size();
+    auto& out = lang->sendScratch;
+    for (int done = 0; done < n;) {
+      const int m = juce::jmin(n - done, (int)out.size());
+      for (int i = 0; i < m; ++i) {
+        const float x = b != nullptr ? 0.5f * (a[done + i] + b[done + i]) : a[done + i];
+        // Always through the line, so changing the delay never jumps in time
+        // by more than the change itself.
+        line[(size_t)lang->delayWrite] = x;
+        out[(size_t)i] = line[(size_t)((lang->delayWrite - delay + size) % size)];
+        lang->delayWrite = (lang->delayWrite + 1) % size;
+      }
+      const float* o = out.data();
+      lang->lane.writeSend(m, [o](int i) { return o[i]; });
+      done += m;
     }
   }
 }
@@ -347,9 +361,24 @@ void Engine::rendered(int id, float* out, int channels, int frames) {
 
 void Engine::videoFrame(int id, const uint8_t* i420, int width, int height, int64_t timestampUs) {
   const auto l = list.load();
-  for (auto& lang : *l)
-    if (lang->videoDevice.load() == id)
+  const double now = juce::Time::getMillisecondCounterHiRes();
+  for (auto& lang : *l) {
+    if (lang->videoDevice.load() != id)
+      continue;
+    auto& queue = lang->pendingVideo;
+    const int delay = juce::jlimit(0, Language::kMaxVideoDelayMs, -lang->syncMs.load());
+    if (delay == 0 && queue.empty()) {
       lang->lane.sendVideo(i420, width, height, timestampUs);
+      continue;
+    }
+    const size_t size = (size_t)width * height * 3 / 2;
+    queue.push_back({now + delay, std::vector<uint8_t>(i420, i420 + size), width, height});
+    while (!queue.empty() && (queue.front().readyMs <= now || queue.size() > 60)) {
+      const auto& f = queue.front();
+      lang->lane.sendVideo(f.i420.data(), f.width, f.height, 0);
+      queue.pop_front();
+    }
+  }
 }
 
 void Engine::audioDeviceIOCallbackWithContext(const float* const* in, int numIn, float* const* out, int numOut,

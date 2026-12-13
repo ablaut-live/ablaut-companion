@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(AblautCompanion VERSION 0.4.1 LANGUAGES C CXX)
+project(AblautCompanion VERSION 0.4.2 LANGUAGES C CXX)
 
 if(NOT WIN32)
   message(FATAL_ERROR "Ablaut Companion is a Windows app.")

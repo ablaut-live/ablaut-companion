@@ -63,7 +63,7 @@ private:
 class CompanionApp : public juce::JUCEApplication, private juce::Timer {
 public:
   const juce::String getApplicationName() override { return "Ablaut Companion"; }
-  const juce::String getApplicationVersion() override { return "0.4.1"; }
+  const juce::String getApplicationVersion() override { return "0.4.2"; }
   // One instance, except for the self-check, which may run next to it.
   bool moreThanOneInstanceAllowed() override { return getCommandLineParameters().contains("--snapshot"); }
 

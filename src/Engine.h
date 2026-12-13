@@ -23,7 +23,9 @@
 
 #include <juce_audio_devices/juce_audio_devices.h>
 
+#include <deque>
 #include <map>
+#include <mutex>
 #include <memory>
 #include <vector>
 
@@ -44,6 +46,23 @@ struct Language {
   // Read by the audio threads: the open device's id, and the channels.
   std::atomic<int> sendDevice{-1}, returnDevice{-1}, videoDevice{-1};
   std::atomic<int> sendRoute{Route::kNone}, returnRoute{Route::kNone};
+
+  // Lines the sound up with the video: above 0 the sent audio waits this many
+  // ms, below 0 the video does.
+  static constexpr int kMaxAudioDelayMs = 1000, kMaxVideoDelayMs = 500;
+  std::atomic<int> syncMs{0};
+
+  // Audio thread of the send device.
+  std::vector<float> delayLine = std::vector<float>(48000), sendScratch = std::vector<float>(8192);
+  int delayWrite = 0;
+
+  // Video delay (video thread).
+  struct PendingFrame {
+    double readyMs;
+    std::vector<uint8_t> i420;
+    int width, height;
+  };
+  std::deque<PendingFrame> pendingVideo;
 
   // Send and receive only what has a device, a channel and a link.
   void updateRoles() {
