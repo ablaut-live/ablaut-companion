@@ -243,11 +243,11 @@ bool Capture::runOnce() {
     setStatus("Cannot start " + device.name);
     return false;
   }
-  lastTime = -1.0;
+  sampleCount = 0;
   frames = 0;
   setStatus("Starting");
   const juce::String format = juce::String(width) + "x" + juce::String(height) +
-                              (fps > 0.0 ? ", " + juce::String(juce::jmin(fps, kMaxFps), 0) + " fps" : juce::String());
+                              (fps > 0.0 ? ", " + juce::String(fps, 0) + " fps" : juce::String());
 
   bool failed = false;
   auto lastCheck = juce::Time::getMillisecondCounter();
@@ -263,7 +263,8 @@ bool Capture::runOnce() {
     const auto now = juce::Time::getMillisecondCounter();
     if (now - lastCheck >= 1000) {
       const int n = frames.load();
-      setStatus(n == lastFrames ? "No frames from " + device.name : "Running, " + format);
+      setStatus(n == lastFrames ? "No frames from " + device.name
+                                : "Running, " + format + (halfRate.load() ? ", sent at half rate" : ""));
       lastFrames = n;
       lastCheck = now;
     }
@@ -278,10 +279,9 @@ bool Capture::runOnce() {
 void Capture::onSample(double time, const uint8_t* bgrx, int length) {
   if (length < stride * height || width < 2 || height < 2)
     return;
-  // At most kMaxFps: a 50 or 60 fps source sends every other frame.
-  if (lastTime >= 0.0 && time - lastTime < 1.0 / kMaxFps - 0.004)
+  juce::ignoreUnused(time);
+  if (halfRate.load() && (sampleCount++ & 1) != 0)
     return;
-  lastTime = time;
   frames.fetch_add(1);
 
   int f = 1;

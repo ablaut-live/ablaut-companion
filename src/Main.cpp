@@ -63,11 +63,15 @@ private:
 class CompanionApp : public juce::JUCEApplication, private juce::Timer {
 public:
   const juce::String getApplicationName() override { return "Ablaut Companion"; }
-  const juce::String getApplicationVersion() override { return "0.4.0"; }
+  const juce::String getApplicationVersion() override { return "0.4.1"; }
   // One instance, except for the self-check, which may run next to it.
   bool moreThanOneInstanceAllowed() override { return getCommandLineParameters().contains("--snapshot"); }
 
   void initialise(const juce::String& commandLine) override {
+    // A crash leaves its stack next to the settings, for a bug report.
+    juce::SystemStats::setApplicationCrashHandler([](void*) {
+      settingsFile().getSiblingFile("Companion-crash.txt").replaceWithText(juce::SystemStats::getStackBacktrace());
+    });
     if (commandLine.contains("--snapshot"))
       snapshotFile = commandLine.fromFirstOccurrenceOf("--snapshot", false, false)
                          .upToFirstOccurrenceOf("--asio", false, false)

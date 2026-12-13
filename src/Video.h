@@ -34,7 +34,9 @@ public:
 
   // Larger frames are halved until they fit in this (keeps the encoder light).
   static constexpr int kMaxWidth = 1280, kMaxHeight = 720;
-  static constexpr double kMaxFps = 30.0;
+  // Every frame of the source (50 fps for a 50 fps vMix output), or every
+  // other one, for every capture (lighter on the encoder and the network).
+  static inline std::atomic<bool> halfRate{false};
 
   // From the DirectShow streaming thread.
   void onSample(double time, const uint8_t* bgrx, int length);
@@ -48,7 +50,7 @@ private:
   Callback callback;
   int width = 0, height = 0, stride = 0;
   bool bottomUp = true;
-  double lastTime = -1.0;
+  int sampleCount = 0;
   std::atomic<int> frames{0};
   std::vector<uint8_t> i420;
   mutable juce::CriticalSection statusLock;

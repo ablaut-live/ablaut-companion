@@ -111,4 +111,5 @@ private:
   // Receive controls
   juce::Label gainLabel{{}, "Receive level"}, bufferLabel{{}, "Buffer"};
   juce::Slider gain, buffer;
+  juce::ToggleButton halfRate{"Video at half frame rate"};
 };

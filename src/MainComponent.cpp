@@ -364,6 +364,10 @@ MainComponent::MainComponent(Engine& e) : engine(e) {
     addAndMakeVisible(sl);
   }
 
+  halfRate.setTooltip("Sends every other frame: 25 fps from a 50 fps source. Less CPU and data per language.");
+  halfRate.onClick = [this] { video::Capture::halfRate = halfRate.getToggleState(); };
+  addAndMakeVisible(halfRate);
+
   setSize(kWidth, 720);
   startTimerHz(15);
 }
@@ -382,6 +386,7 @@ void MainComponent::restore(const juce::XmlElement* xml) {
     autoConnectBox.setToggleState(xml->getBoolAttribute("autoConnect"), juce::dontSendNotification);
     gain.setValue(xml->getDoubleAttribute("gainDb", 0.0), juce::sendNotificationSync);
     buffer.setValue(xml->getDoubleAttribute("bufferMs", 80.0), juce::sendNotificationSync);
+    halfRate.setToggleState(xml->getBoolAttribute("videoHalfRate"), juce::sendNotificationSync);
 
     // 0.2.0 had one device pair for every language.
     juce::String oldSend, oldReturn;
@@ -417,6 +422,7 @@ std::unique_ptr<juce::XmlElement> MainComponent::store() const {
   xml->setAttribute("autoConnect", autoConnect());
   xml->setAttribute("gainDb", gain.getValue());
   xml->setAttribute("bufferMs", buffer.getValue());
+  xml->setAttribute("videoHalfRate", halfRate.getToggleState());
   for (auto& row : rows) {
     auto& lang = *row->language;
     const auto s = lang.lane.getSettings();
@@ -603,6 +609,8 @@ void MainComponent::resized() {
   r.removeFromTop(20);
 
   auto bottom = r.removeFromBottom(kRowH);
+  halfRate.setBounds(bottom.removeFromRight(230));
+  bottom.removeFromRight(40);
   gainLabel.setBounds(bottom.removeFromLeft(110));
   gain.setBounds(bottom.removeFromLeft(bottom.getWidth() / 2 - 20));
   bottom.removeFromLeft(40);
