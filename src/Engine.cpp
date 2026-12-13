@@ -17,6 +17,9 @@ Engine::~Engine() {
 void Engine::scanDevices() {
   sendList.clear();
   returnList.clear();
+  videoList.clear();
+  for (const auto& d : video::listDevices())
+    videoList.add({"video:" + d.id, d.name, DeviceInfo::camera});
   for (const auto& d : wasapi::listInputs())
     sendList.add({"in:" + d.key(), d.name, d.loopback ? DeviceInfo::loopback : DeviceInfo::windowsIn});
   for (const auto& d : wasapi::listOutputs())
@@ -32,7 +35,7 @@ void Engine::scanDevices() {
 }
 
 const Engine::DeviceInfo* Engine::find(const juce::String& key) const {
-  for (auto* l : {&sendList, &returnList})
+  for (auto* l : {&sendList, &returnList, &videoList})
     for (const auto& d : *l)
       if (d.key == key)
         return &d;
@@ -94,6 +97,11 @@ bool Engine::openDevice(const juce::String& key, Open& o) {
     asioKey = key;
     asioId = id;
     asio.addAudioCallback(this);
+  } else if (info->kind == DeviceInfo::camera) {
+    o.video = std::make_unique<video::Capture>();
+    o.video->start({info->name, key.substring(6)}, [this, id](const uint8_t* f, int w, int h, int64_t ts) {
+      videoFrame(id, f, w, h, ts);
+    });
   } else if (info->kind == DeviceInfo::windowsOut) {
     const auto d = windowsDevice(key, info->name);
     o.windowsChannels = wasapi::channelCount(d);
@@ -120,6 +128,8 @@ void Engine::closeDevice(const juce::String& key, Open& o) {
     o.capture->stop();
   if (o.render != nullptr)
     o.render->stop();
+  if (o.video != nullptr)
+    o.video->stop();
 }
 
 void Engine::reconcile() {
@@ -129,6 +139,8 @@ void Engine::reconcile() {
       used.insert(l->sendKey);
     if (l->returnKey.isNotEmpty())
       used.insert(l->returnKey);
+    if (l->videoKey.isNotEmpty())
+      used.insert(l->videoKey);
   }
   // Stop the languages reading devices that are about to change.
   for (auto it = open.begin(); it != open.end();)
@@ -153,6 +165,7 @@ void Engine::reconcile() {
     };
     l->sendDevice = idOf(l->sendKey);
     l->returnDevice = idOf(l->returnKey);
+    l->videoDevice = idOf(l->videoKey);
     if (l->sendDevice.load() < 0)
       l->lane.sendLevel = 0.0f;
   }
@@ -182,9 +195,21 @@ void Engine::setReturn(Language& l, const juce::String& key, int route) {
   l.updateRoles();
 }
 
+void Engine::setVideo(Language& l, const juce::String& key) {
+  if (key == l.videoKey)
+    return;
+  l.videoDevice = -1;
+  juce::Thread::sleep(50); // let a frame on its way finish
+  l.videoKey = key;
+  reconcile();
+  if (key.isEmpty())
+    l.lane.stopVideo();
+  l.updateRoles();
+}
+
 void Engine::closeAll() {
   for (auto& l : languages())
-    l->sendDevice = l->returnDevice = -1;
+    l->sendDevice = l->returnDevice = l->videoDevice = -1;
   for (auto& [key, o] : open)
     closeDevice(key, o);
   open.clear();
@@ -215,6 +240,8 @@ juce::String Engine::deviceStatus(const juce::String& key) {
     return asio.getCurrentAudioDevice() != nullptr ? "Running" : "Stopped";
   if (it->second.capture != nullptr)
     return it->second.capture->status();
+  if (it->second.video != nullptr)
+    return it->second.video->status();
   return it->second.render->status();
 }
 
@@ -244,6 +271,7 @@ void Engine::removeLanguage(const std::shared_ptr<Language>& lang) {
   list = next;
   lang->sendKey.clear();
   lang->returnKey.clear();
+  lang->videoKey.clear();
   reconcile();
   lang->lane.disconnect();
 }
@@ -315,6 +343,13 @@ void Engine::rendered(int id, float* out, int channels, int frames) {
   std::fill(out, out + (size_t)channels * (size_t)frames, 0.0f);
   const auto l = list.load();
   playTo(*l, id, [out, channels](int ch, int i, float v) { out[i * channels + ch] += v; }, channels, frames);
+}
+
+void Engine::videoFrame(int id, const uint8_t* i420, int width, int height, int64_t timestampUs) {
+  const auto l = list.load();
+  for (auto& lang : *l)
+    if (lang->videoDevice.load() == id)
+      lang->lane.sendVideo(i420, width, height, timestampUs);
 }
 
 void Engine::audioDeviceIOCallbackWithContext(const float* const* in, int numIn, float* const* out, int numOut,

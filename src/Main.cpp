@@ -63,7 +63,7 @@ private:
 class CompanionApp : public juce::JUCEApplication, private juce::Timer {
 public:
   const juce::String getApplicationName() override { return "Ablaut Companion"; }
-  const juce::String getApplicationVersion() override { return "0.3.0"; }
+  const juce::String getApplicationVersion() override { return "0.4.0"; }
   // One instance, except for the self-check, which may run next to it.
   bool moreThanOneInstanceAllowed() override { return getCommandLineParameters().contains("--snapshot"); }
 
@@ -72,6 +72,7 @@ public:
       snapshotFile = commandLine.fromFirstOccurrenceOf("--snapshot", false, false)
                          .upToFirstOccurrenceOf("--asio", false, false)
                          .upToFirstOccurrenceOf("--connect", false, false)
+                         .upToFirstOccurrenceOf("--video", false, false)
                          .trim()
                          .unquoted();
 
@@ -129,6 +130,7 @@ private:
     const auto asioName = commandLine.fromFirstOccurrenceOf("--asio", false, false)
                               .upToFirstOccurrenceOf("--snapshot", false, false)
                               .upToFirstOccurrenceOf("--connect", false, false)
+                              .upToFirstOccurrenceOf("--video", false, false)
                               .trim()
                               .unquoted();
     juce::String loopback, recording;
@@ -139,6 +141,15 @@ private:
         recording = d.key;
     }
     const juce::String asioKey = asioName.isNotEmpty() ? "asio:" + asioName : juce::String();
+    // --video "<name>": language 1 also sends that camera.
+    const auto videoName = commandLine.fromFirstOccurrenceOf("--video", false, false)
+                               .upToFirstOccurrenceOf("--", false, false)
+                               .trim()
+                               .unquoted();
+    juce::String videoKey;
+    for (const auto& d : engine->videoDevices())
+      if (videoName.isNotEmpty() && d.name == videoName)
+        videoKey = d.key;
 
     juce::XmlElement xml("AblautCompanion");
     xml.setAttribute("event", "https://voice.silvans.ch/listen/test");
@@ -154,12 +165,14 @@ private:
       l->setAttribute("returnLink", returnLink);
     };
     add(asioKey, 0, {}, Route::kNone, "https://voice.silvans.ch/speak/test/test2", {});
+    xml.getChildElement(0)->setAttribute("videoDevice", videoKey);
     add(loopback, Route::kPair, {}, Route::kNone, {}, {});
     add({}, Route::kNone, asioKey, Route::kPair, {}, "https://voice.silvans.ch/listen/test/test2");
     add(recording, 0, {}, Route::kNone, {}, {});
     content->restore(&xml);
 
-    juce::Timer::callAfterDelay(commandLine.contains("--connect") ? 8000 : 3000, [this] {
+    const int wait = commandLine.contains("--hold") ? 60000 : commandLine.contains("--connect") ? 8000 : 3000;
+    juce::Timer::callAfterDelay(wait, [this] {
       auto image = content->createComponentSnapshot(content->getLocalBounds(), true, 1.0f);
       juce::File file(snapshotFile);
       file.deleteFile();
@@ -175,7 +188,8 @@ private:
              << engine->deviceStatus(lang->sendKey) << ", "
              << engine->channelNames(lang->sendKey, true).size() << " ch] " << st.send << " / receive ["
              << lang->returnKey << " " << lang->returnRoute.load() << ": " << engine->deviceStatus(lang->returnKey)
-             << "] " << st.ret << ", level " << lang->lane.sendLevel.load() << "\n";
+             << "] " << st.ret << ", level " << lang->lane.sendLevel.load() << " / video ["
+             << engine->deviceStatus(lang->videoKey) << "]\n";
       }
       file.withFileExtension("txt").replaceWithText(info);
       quit();

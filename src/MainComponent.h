@@ -25,7 +25,7 @@ public:
   void paint(juce::Graphics&) override;
   void resized() override;
 
-  static constexpr int kHeight = 2 * 26 + 3 * 6;
+  static constexpr int kHeight = 3 * 26 + 4 * 6;
   std::shared_ptr<Language> language;
 
 private:
@@ -41,6 +41,7 @@ private:
   };
 
   void setUp(Side& side);
+  void fillVideo();
   void fillDevices(Side& side);
   void fillRoutes(Side& side);
   void fillChannels(Side& side);
@@ -55,6 +56,9 @@ private:
 
   juce::Label number;
   Side sendSide{true}, returnSide{false};
+  juce::Label videoLabel{{}, "Video"}, videoHint, videoStatus;
+  juce::ComboBox videoBox;
+  juce::Array<Engine::DeviceInfo> videoDevices; // as listed in videoBox
   juce::TextButton removeButton{"Remove"};
 };
 

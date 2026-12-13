@@ -1,6 +1,6 @@
 # Ablaut Companion
 
-A Windows tray app that sends any number of languages to [ablaut](https://github.com/ablaut-live/ablaut-Studio) channels and plays ablaut channels back, each on its own device channel, next to vMix or any other software. It uses the same engine as the [Ablaut VST3 plugin](https://github.com/ablaut-live/ablaut-VST3), but runs on its own: you can update or restart it while vMix keeps running.
+A Windows tray app that sends any number of languages (with video if you like) to [ablaut](https://github.com/ablaut-live/ablaut-Studio) channels and plays ablaut channels back, each on its own device channel, next to vMix or any other software. It uses the same engine as the [Ablaut VST3 plugin](https://github.com/ablaut-live/ablaut-VST3), but runs on its own: you can update or restart it while vMix keeps running.
 
 ## ablaut repositories
 
@@ -29,6 +29,8 @@ The devices are:
 - **Playback devices**, for receiving.
 - **ASIO** drivers (for example `VB-Matrix VASIO-8`), for sending and receiving with all their channels. ASIO allows one driver per program, so only one ASIO driver can be in use at a time; any number of Windows devices can be used next to it. The driver must run at 48 kHz.
 
+**Video**: each row can also send video with its Send line, to the same ablaut channel, as the speaker page's stage video does. Pick a camera, a capture card (Blackmagic DeckLink) or a vMix external output (`vMix Video`, `vMix Video External 2` to `8`, so each language can carry its own picture; turn on External output in vMix). Frames are scaled down to fit 1280x720 and sent at up to 30 fps. The website shows the video on channels that have video turned on in Studio; listeners can switch it off.
+
 Devices open when a row uses them and are shared between rows that pick the same one. Either line can be *None*. Picking an ablaut channel fills in its link; you can also paste a speaker or listener link by hand. The password fields are only needed for channels that have one. **Refresh devices** finds devices plugged in after the app started.
 
 **Connect** connects every row. **Receive level** and **Buffer** apply to everything received (raise the buffer if the dropout count in a status tooltip climbs). The app never passes audio straight from in to out, so a device can't hear itself.
@@ -51,7 +53,7 @@ cmake --build build --config Release --target AblautCompanion
 
 The app is in `build\out\Release`. `engine/` is the ablaut-VST3 repository as a git submodule; update it with `git submodule update --remote engine`.
 
-Self-check without touching saved settings: `"Ablaut Companion.exe" --snapshot out.png` sets up four languages on mixed devices (ASIO, the first playback device, the first recording device), waits a few seconds and writes a picture of the window plus `out.txt` with each language's devices and status. Add `--asio "<driver name>"` to include an ASIO driver, and `--connect` to connect to the test event on voice.silvans.ch (language 1 sends from ASIO, language 3 receives it back on ASIO).
+Self-check without touching saved settings: `"Ablaut Companion.exe" --snapshot out.png` sets up four languages on mixed devices (ASIO, the first playback device, the first recording device), waits a few seconds and writes a picture of the window plus `out.txt` with each language's devices and status. Add `--asio "<driver name>"` to include an ASIO driver, `--video "<device name>"` to send that video with language 1, `--hold` to keep running for a minute, and `--connect` to connect to the test event on voice.silvans.ch (language 1 sends from ASIO, language 3 receives it back on ASIO).
 
 ## License
 

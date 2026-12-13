@@ -11,12 +11,14 @@
 //   in:loopback:<endpoint id>   what a Windows playback device plays
 //   out:<endpoint id>           a Windows playback device
 //   asio:<driver name>          an ASIO driver, for sending and receiving
+//   video:<moniker>             a camera, capture card or vMix Video output
 // ASIO allows one driver per program, so only one ASIO driver can be in use.
 //
 // Everything runs at 48 kHz: Windows converts, and ASIO is asked for 48 kHz.
 // Each device runs on its own clock; the lanes' buffers absorb the drift.
 
 #include "AblautLane.h"
+#include "Video.h"
 #include "Wasapi.h"
 
 #include <juce_audio_devices/juce_audio_devices.h>
@@ -37,16 +39,17 @@ struct Language {
   AblautLane lane;
 
   // Message thread.
-  juce::String sendKey, returnKey;
+  juce::String sendKey, returnKey, videoKey;
 
   // Read by the audio threads: the open device's id, and the channels.
-  std::atomic<int> sendDevice{-1}, returnDevice{-1};
+  std::atomic<int> sendDevice{-1}, returnDevice{-1}, videoDevice{-1};
   std::atomic<int> sendRoute{Route::kNone}, returnRoute{Route::kNone};
 
   // Send and receive only what has a device, a channel and a link.
   void updateRoles() {
     const auto s = lane.getSettings();
-    lane.setRoles(sendKey.isNotEmpty() && sendRoute.load() != Route::kNone && s.sendLink.isNotEmpty(),
+    const bool sendsAudio = sendKey.isNotEmpty() && sendRoute.load() != Route::kNone;
+    lane.setRoles((sendsAudio || videoKey.isNotEmpty()) && s.sendLink.isNotEmpty(),
                   returnKey.isNotEmpty() && returnRoute.load() != Route::kNone && s.returnLink.isNotEmpty());
   }
 };
@@ -61,11 +64,12 @@ public:
   // --- Devices (message thread) ------------------------------------------------
   struct DeviceInfo {
     juce::String key, name;
-    enum Kind { windowsIn, loopback, windowsOut, asio } kind;
+    enum Kind { windowsIn, loopback, windowsOut, asio, camera } kind;
   };
   void scanDevices();
   const juce::Array<DeviceInfo>& sendDevices() const { return sendList; }
   const juce::Array<DeviceInfo>& returnDevices() const { return returnList; }
+  const juce::Array<DeviceInfo>& videoDevices() const { return videoList; }
 
   // Channel names of a device (numbers, or the ASIO driver's names).
   juce::StringArray channelNames(const juce::String& key, bool input);
@@ -76,6 +80,7 @@ public:
   // Where a language sends from and plays to. Opens and closes devices.
   void setSend(Language& l, const juce::String& key, int route);
   void setReturn(Language& l, const juce::String& key, int route);
+  void setVideo(Language& l, const juce::String& key);
 
   // --- Languages (message thread) ----------------------------------------------
   std::shared_ptr<Language> addLanguage();
@@ -96,6 +101,7 @@ private:
     int id = 0;
     std::unique_ptr<wasapi::Capture> capture;
     std::unique_ptr<wasapi::Render> render;
+    std::unique_ptr<video::Capture> video;
     int windowsChannels = 0;
   };
 
@@ -106,6 +112,7 @@ private:
 
   void captured(int id, const float* const* in, int numIn, int n);
   void rendered(int id, float* interleaved, int channels, int frames);
+  void videoFrame(int id, const uint8_t* i420, int width, int height, int64_t timestampUs);
   void sendFrom(const List& l, int id, const float* const* in, int numIn, int n);
   template <typename AddFn> void playTo(const List& l, int id, AddFn add, int numOut, int n);
 
@@ -114,7 +121,7 @@ private:
   void audioDeviceIOCallbackWithContext(const float* const* in, int numIn, float* const* out, int numOut, int n,
                                         const juce::AudioIODeviceCallbackContext&) override;
 
-  juce::Array<DeviceInfo> sendList, returnList;
+  juce::Array<DeviceInfo> sendList, returnList, videoList;
   std::map<juce::String, Open> open;
   std::map<juce::String, juce::String> errors; // key -> why it could not open
   int nextDeviceId = 1;

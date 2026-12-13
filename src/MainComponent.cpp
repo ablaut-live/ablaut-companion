@@ -41,8 +41,37 @@ LanguageRow::LanguageRow(Engine& e, std::shared_ptr<Language> lang, std::functio
   returnSide.label.setText("Receive", juce::dontSendNotification);
   setUp(sendSide);
   setUp(returnSide);
+  videoLabel.setFont(juce::FontOptions(13.0f));
+  videoStatus.setFont(juce::FontOptions(12.0f));
+  videoHint.setFont(juce::FontOptions(12.0f));
+  videoHint.setColour(juce::Label::textColourId, kHint);
+  videoHint.setText("Sent with the Send line, to its ablaut channel. The website shows it on channels with video turned on.",
+                    juce::dontSendNotification);
+  videoBox.onChange = [this] {
+    const int i = videoBox.getSelectedId() - 2;
+    engine.setVideo(*language, juce::isPositiveAndBelow(i, videoDevices.size()) ? videoDevices.getReference(i).key
+                                                                                 : juce::String());
+  };
+  fillVideo();
+  for (auto* c : std::initializer_list<juce::Component*>{&videoLabel, &videoHint, &videoStatus, &videoBox})
+    addAndMakeVisible(c);
   removeButton.onClick = std::move(onRemove);
   addAndMakeVisible(removeButton);
+}
+
+void LanguageRow::fillVideo() {
+  videoDevices = engine.videoDevices();
+  videoBox.clear(juce::dontSendNotification);
+  videoBox.addItem("None", 1);
+  for (int i = 0; i < videoDevices.size(); ++i) {
+    videoBox.addItem(videoDevices.getReference(i).name, i + 2);
+    if (videoDevices.getReference(i).key == language->videoKey)
+      videoBox.setSelectedId(i + 2, juce::dontSendNotification);
+  }
+  if (language->videoKey.isEmpty())
+    videoBox.setSelectedId(1, juce::dontSendNotification);
+  else if (videoBox.getSelectedId() == 0)
+    videoBox.setTextWhenNothingSelected("Device not found");
 }
 
 void LanguageRow::setUp(Side& side) {
@@ -167,6 +196,7 @@ void LanguageRow::routeChosen(Side& side) {
 }
 
 void LanguageRow::refreshDevices() {
+  fillVideo();
   fillDevices(sendSide);
   fillDevices(returnSide);
   fillRoutes(sendSide);
@@ -206,7 +236,7 @@ void LanguageRow::refreshStatus() {
                     (side->send ? links.sendLink : links.returnLink).isNotEmpty();
     juce::String text;
     juce::Colour colour = kText;
-    if (key(*side).isNotEmpty() && deviceStatus != "Running") {
+    if (key(*side).isNotEmpty() && !deviceStatus.startsWith("Running")) {
       text = deviceStatus;
       colour = statusColour(deviceStatus);
     } else if (!on) {
@@ -222,6 +252,10 @@ void LanguageRow::refreshStatus() {
                                              juce::String(lane.returnUnderruns.load()) + " dropouts");
     side->meter.setLevel(side->send ? lane.sendLevel.load() : lane.returnLevel.load());
   }
+  const auto videoText = language->videoKey.isEmpty() ? juce::String("Off") : engine.deviceStatus(language->videoKey);
+  videoStatus.setText(videoText, juce::dontSendNotification);
+  videoStatus.setColour(juce::Label::textColourId, statusColour(videoText));
+  videoStatus.setTooltip(videoText);
 }
 
 void LanguageRow::paint(juce::Graphics& g) {
@@ -252,6 +286,13 @@ void LanguageRow::resized() {
     side->link.setBounds(l);
     r.removeFromTop(kGap);
   }
+  auto l = r.removeFromTop(kRowH);
+  videoLabel.setBounds(l.removeFromLeft(Columns::label));
+  videoBox.setBounds(l.removeFromLeft(Columns::device).reduced(0, 1));
+  l.removeFromLeft(kGap);
+  videoStatus.setBounds(l.removeFromRight(Columns::status));
+  l.removeFromRight(kGap + Columns::meter + kGap);
+  videoHint.setBounds(l);
 }
 
 // --- Window ------------------------------------------------------------------------
@@ -323,7 +364,7 @@ MainComponent::MainComponent(Engine& e) : engine(e) {
     addAndMakeVisible(sl);
   }
 
-  setSize(kWidth, 640);
+  setSize(kWidth, 720);
   startTimerHz(15);
 }
 
@@ -384,6 +425,7 @@ std::unique_ptr<juce::XmlElement> MainComponent::store() const {
     l->setAttribute("sendRoute", lang.sendRoute.load());
     l->setAttribute("returnDevice", lang.returnKey);
     l->setAttribute("returnRoute", lang.returnRoute.load());
+    l->setAttribute("videoDevice", lang.videoKey);
     l->setAttribute("sendLink", s.sendLink);
     l->setAttribute("speakerPassword", s.speakerPassword);
     l->setAttribute("returnLink", s.returnLink);
@@ -427,6 +469,8 @@ void MainComponent::addLanguage(const juce::XmlElement* saved) {
     engine.setSend(*lang, sendKey, sendRoute);
   if (returnKey.isNotEmpty())
     engine.setReturn(*lang, returnKey, returnRoute);
+  if (saved != nullptr && saved->getStringAttribute("videoDevice").isNotEmpty())
+    engine.setVideo(*lang, saved->getStringAttribute("videoDevice"));
 
   auto row = std::make_unique<LanguageRow>(engine, lang, [this, lang] {
     // After the click: the button belongs to the row that goes away.

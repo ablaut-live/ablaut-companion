@@ -36,7 +36,7 @@ inline juce::Colour stateColour(int state) {
 
 // Status text colour: "Running" green, "Off" plain, "Starting" amber, else red.
 inline juce::Colour statusColour(const juce::String& s) {
-  if (s == "Running")
+  if (s.startsWith("Running"))
     return kOk;
   if (s == "Off" || s.isEmpty())
     return kText;
