@@ -52,4 +52,13 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" dist/Ablaut-Companion-Setup.exe dist/Ablaut-Companion-windows-x64.zip --title "${{ github.ref_name }}" --generate-notes
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        # A release published on the GitHub website already exists here: add the files to it.
+        run: |
+          files=(dist/Ablaut-Companion-Setup.exe dist/Ablaut-Companion-windows-x64.zip)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber
+          else
+            gh release create "$TAG" "${files[@]}" --title "$TAG" --generate-notes
+          fi
