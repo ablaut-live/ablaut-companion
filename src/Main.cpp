@@ -120,6 +120,11 @@ private:
   void showWindow() {
     window->setVisible(true);
     window->setMinimised(false);
+    // Started a second time, this copy runs in the background, where Windows
+    // refuses it the focus and leaves the window behind the others. Going
+    // topmost for a moment puts it in front anyway.
+    window->setAlwaysOnTop(true);
+    window->setAlwaysOnTop(false);
     window->toFront(true);
   }
 

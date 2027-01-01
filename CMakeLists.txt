@@ -36,3 +36,14 @@ add_dependencies(AblautCompanion ablaut_bridge)
 add_custom_command(TARGET AblautCompanion POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${ABLAUT_RUNTIME_DLLS} "$<TARGET_FILE_DIR:AblautCompanion>"
     VERBATIM)
+
+# So does the Visual C++ runtime: a PC that never had it can't start the app.
+# The installer and the zip both take everything in this folder.
+set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
+include(InstallRequiredSystemLibraries)
+if(NOT CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS)
+  message(FATAL_ERROR "The Visual C++ runtime DLLs were not found in this Visual Studio.")
+endif()
+add_custom_command(TARGET AblautCompanion POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS} "$<TARGET_FILE_DIR:AblautCompanion>"
+    VERBATIM)
