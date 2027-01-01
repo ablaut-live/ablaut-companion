@@ -15,6 +15,17 @@ A Windows tray app that sends any number of languages (with video if you like) t
 
 Get `Ablaut-Companion-Setup.exe` from the [latest release](../../releases/latest) (or the latest successful run under **Actions**). Setup installs it in `C:\Program Files\Ablaut Companion` and can start it with Windows.
 
+### Windows blocked it?
+
+The app isn't code-signed yet, so Windows may warn about it. Only continue with a file you downloaded from this repository.
+
+- **"Windows protected your PC"** (blue box): click **More info**, then **Run anyway**.
+- **The browser holds the download back**: open its downloads list and choose **Keep**.
+- **An error names `MSVCP140.dll` or `VCRUNTIME140.dll`** (version 0.4.2): install Microsoft's [Visual C++ runtime (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe). Later versions include it.
+- **Nothing seems to happen**: the app may already be running in the tray. Click its icon near the clock (it may be under the **^** arrow).
+
+You don't need to turn Defender off. If it names the app as a threat, please [open an issue](https://github.com/ablaut-live/ablaut-companion/issues) with the name it shows.
+
 ## Use
 
 **Event link**: paste any link of the event (for example `https://<server>/listen/<event>`) and press **Load channels**. Every language row then lists the event's channels.
