@@ -3,7 +3,7 @@
 ; Expects the Release build in build\out\Release.
 
 #ifndef AppVersion
-  #define AppVersion "0.4.2"
+  #define AppVersion "0.5.0-dev"
 #endif
 #define Out "..\build\out\Release"
 
@@ -54,6 +54,22 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\Ablaut Companion.exe"; Description: "Open Ablaut Companion"; Flags: nowait postinstall skipifsilent runasoriginaluser
+; The app's own updater runs Setup silently: open the new version again.
+Filename: "{app}\Ablaut Companion.exe"; Parameters: "{code:UpdatedAppParams}"; Flags: nowait runasoriginaluser; Check: IsUpdate
+
+[Code]
+function IsUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:UPDATE|0}') = '1';
+end;
+
+function UpdatedAppParams(Param: String): String;
+begin
+  if ExpandConstant('{param:RECONNECT|0}') = '1' then
+    Result := '--reconnect'
+  else
+    Result := '';
+end;
 
 [UninstallRun]
 Filename: "{cmd}"; Parameters: "/C taskkill /IM ""Ablaut Companion.exe"" /F"; Flags: runhidden; RunOnceId: "StopCompanion"

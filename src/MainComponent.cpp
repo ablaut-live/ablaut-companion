@@ -310,12 +310,18 @@ void LanguageRow::resized() {
 
 // --- Window ------------------------------------------------------------------------
 
-MainComponent::MainComponent(Engine& e) : engine(e) {
+MainComponent::MainComponent(Engine& e, Updater* u) : engine(e), updater(u) {
   setLookAndFeel(&lookAndFeel);
   logo = juce::ImageCache::getFromMemory(BinaryData::ablautmark_png, BinaryData::ablautmark_pngSize);
 
   title.setFont(juce::FontOptions(20.0f, juce::Font::bold));
   addAndMakeVisible(title);
+  versionLabel.setFont(juce::FontOptions(12.0f));
+  addAndMakeVisible(versionLabel);
+  updateButton.setColour(juce::TextButton::buttonColourId, kSend);
+  updateButton.onClick = [this] { askToUpdate(); };
+  addChildComponent(updateButton);
+  refreshUpdate();
   connectButton.onClick = [this] {
     if (engine.wantsConnection()) {
       engine.disconnect();
@@ -575,7 +581,51 @@ void MainComponent::loadChannels() {
 
 // --- Status ------------------------------------------------------------------------
 
+void MainComponent::refreshUpdate() {
+  juce::String text = "Version " + juce::String(COMPANION_VERSION);
+  juce::Colour colour = kHint;
+  if (updater != nullptr) {
+    using State = Updater::State;
+    const auto st = updater->status();
+    const bool busy = st.state == State::downloading || st.state == State::installing;
+    if (st.state == State::upToDate)
+      text << ", up to date";
+    if (st.error.isNotEmpty()) {
+      text = st.error;
+      colour = kWarn;
+    }
+    updateButton.setButtonText(st.state == State::downloading  ? "Downloading " + juce::String(st.percent) + "%"
+                               : st.state == State::installing ? juce::String("Installing...")
+                                                               : "Update to " + st.version);
+    updateButton.setEnabled(!busy);
+    updateButton.setVisible(busy || st.state == State::available);
+  }
+  versionLabel.setText(text, juce::dontSendNotification);
+  versionLabel.setColour(juce::Label::textColourId, colour);
+}
+
+void MainComponent::askToUpdate() {
+  if (updater == nullptr || updater->status().state != Updater::State::available)
+    return;
+  if (!Updater::isInstalled()) {
+    Updater::openDownloadPage();
+    return;
+  }
+  const auto message = juce::String("The app closes, updates and opens again by itself. Windows asks for permission first.") +
+                       (engine.wantsConnection() ? "\n\nYou are connected: sending and receiving stop while it updates, "
+                                                   "then connect again. Don't do this during a live event."
+                                                 : "");
+  juce::AlertWindow::showOkCancelBox(
+      juce::MessageBoxIconType::QuestionIcon, "Update to " + updater->status().version + "?", message, "Update now",
+      "Later", this,
+      juce::ModalCallbackFunction::create([safe = juce::Component::SafePointer<MainComponent>(this)](int result) {
+        if (result != 0 && safe != nullptr)
+          safe->updater->install(safe->engine.wantsConnection());
+      }));
+}
+
 void MainComponent::timerCallback() {
+  refreshUpdate();
   for (auto& row : rows)
     row->refreshStatus();
   connectButton.setButtonText(engine.wantsConnection() ? "Disconnect" : "Connect");
@@ -610,7 +660,10 @@ void MainComponent::resized() {
   top.removeFromRight(12);
   startWithWindows.setBounds(top.removeFromRight(170));
   autoConnectBox.setBounds(top.removeFromRight(230));
-  title.setBounds(top);
+  title.setBounds(top.removeFromLeft(190));
+  updateButton.setBounds(top.removeFromRight(170).reduced(0, 6));
+  top.removeFromRight(12);
+  versionLabel.setBounds(top);
   r.removeFromTop(12);
 
   {
