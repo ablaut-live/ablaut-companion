@@ -18,12 +18,23 @@ jobs:
         with:
           submodules: true
 
+      # A release is the version its tag says; anything else is a test build.
+      - name: Version
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $version = $env:GITHUB_REF_NAME.Substring(1)
+          } else {
+            $version = [regex]::Match((Get-Content CMakeLists.txt -Raw), 'AblautCompanion VERSION ([\d.]+)').Groups[1].Value + "-dev"
+          }
+          "VERSION=$version" >> $env:GITHUB_ENV
+
       - name: Fetch JUCE and LiveKit SDK
         shell: pwsh
         run: ./engine/scripts/fetch-deps.ps1
 
       - name: Configure
-        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DCOMPANION_VERSION=$env:VERSION"
 
       - name: Build
         run: cmake --build build --config Release --target AblautCompanion --parallel
@@ -31,8 +42,7 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          $version = if ("${{ github.ref }}" -like "refs/tags/v*") { "${{ github.ref_name }}".Substring(1) } else { "0.4.2-dev" }
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=$version" installer/companion.iss
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=$env:VERSION" installer/companion.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Move-Item dist/Ablaut-Companion-Setup-*.exe dist/Ablaut-Companion-Setup.exe
           $out = "dist/Ablaut-Companion-windows-x64"
@@ -62,3 +72,30 @@ jobs:
           else
             gh release create "$TAG" "${files[@]}" --title "$TAG" --generate-notes
           fi
+
+  # A real update on a real Windows, for changes under review.
+  update:
+    if: github.event_name == 'pull_request'
+    needs: windows
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Ablaut-Companion-windows-x64
+          path: dist
+
+      - name: Update an installed Companion
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./installer/test-update.ps1 -Setup "$PWD\dist\Ablaut-Companion-Setup.exe" -Shots "$PWD\shots"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: update-screenshots
+          path: shots

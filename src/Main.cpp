@@ -5,6 +5,7 @@
 
 #include "Engine.h"
 #include "MainComponent.h"
+#include "Updater.h"
 
 #include <BinaryData.h>
 #include <juce_gui_extra/juce_gui_extra.h>
@@ -35,7 +36,8 @@ public:
 
 class Tray : public juce::SystemTrayIconComponent {
 public:
-  Tray(std::function<void()> open, std::function<void()> quit) : onOpen(std::move(open)), onQuit(std::move(quit)) {
+  Tray(Updater& u, std::function<void()> open, std::function<void()> update, std::function<void()> quit)
+      : updater(u), onOpen(std::move(open)), onUpdate(std::move(update)), onQuit(std::move(quit)) {
     const auto icon = juce::ImageCache::getFromMemory(BinaryData::ablautmark_png, BinaryData::ablautmark_pngSize);
     setIconImage(icon, icon);
     setIconTooltip("Ablaut Companion");
@@ -45,6 +47,9 @@ public:
     if (e.mods.isPopupMenu()) {
       juce::PopupMenu m;
       m.addItem("Open Ablaut Companion", onOpen);
+      const auto st = updater.status();
+      if (st.state == Updater::State::available)
+        m.addItem("Update to " + st.version + "...", onUpdate);
       m.addSeparator();
       m.addItem("Quit", onQuit);
       juce::Process::makeForegroundProcess();
@@ -55,7 +60,8 @@ public:
   }
 
 private:
-  std::function<void()> onOpen, onQuit;
+  Updater& updater;
+  std::function<void()> onOpen, onUpdate, onQuit;
 };
 
 } // namespace
@@ -63,7 +69,7 @@ private:
 class CompanionApp : public juce::JUCEApplication, private juce::Timer {
 public:
   const juce::String getApplicationName() override { return "Ablaut Companion"; }
-  const juce::String getApplicationVersion() override { return "0.4.2"; }
+  const juce::String getApplicationVersion() override { return COMPANION_VERSION; }
   // One instance, except for the self-check, which may run next to it.
   bool moreThanOneInstanceAllowed() override { return getCommandLineParameters().contains("--snapshot"); }
 
@@ -81,7 +87,14 @@ public:
                          .unquoted();
 
     engine = std::make_unique<Engine>();
-    content = std::make_unique<MainComponent>(*engine);
+    if (snapshotFile.isEmpty()) {
+      // --update-from <version>: for development, offers the latest release as
+      // if this were that older version.
+      const auto from = commandLine.fromFirstOccurrenceOf("--update-from", false, false).trim();
+      updater = std::make_unique<Updater>(from.isEmpty() ? getApplicationVersion()
+                                                         : from.upToFirstOccurrenceOf(" ", false, false));
+    }
+    content = std::make_unique<MainComponent>(*engine, updater.get());
 
     if (snapshotFile.isNotEmpty()) {
       runSnapshot(commandLine);
@@ -89,9 +102,17 @@ public:
     }
     auto xml = juce::XmlDocument::parse(settingsFile());
     content->restore(xml.get());
+    // The installer adds this after an update that interrupted a connection.
+    if (commandLine.contains("--reconnect") && !engine->wantsConnection())
+      engine->connect();
 
     window = std::make_unique<MainWindow>(content.get());
-    tray = std::make_unique<Tray>([this] { showWindow(); }, [this] { systemRequestedQuit(); });
+    tray = std::make_unique<Tray>(*updater, [this] { showWindow(); },
+                                  [this] {
+                                    showWindow();
+                                    content->askToUpdate();
+                                  },
+                                  [this] { systemRequestedQuit(); });
     if (!commandLine.contains("--minimized"))
       showWindow();
     startTimer(5000);
@@ -103,6 +124,7 @@ public:
     tray.reset();
     window.reset();
     content.reset(); // the rows go before the languages they show
+    updater.reset();
     if (engine != nullptr) { // null when another instance was already running
       engine->disconnect();
       engine->closeAll();
@@ -220,6 +242,7 @@ private:
   }
 
   std::unique_ptr<Engine> engine;
+  std::unique_ptr<Updater> updater; // none in a self-check
   std::unique_ptr<MainComponent> content;
   std::unique_ptr<MainWindow> window;
   std::unique_ptr<Tray> tray;

@@ -3,6 +3,7 @@
 #include "AblautClient.h"
 #include "Engine.h"
 #include "Theme.h"
+#include "Updater.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -66,11 +67,13 @@ private:
 
 class MainComponent : public juce::Component, private juce::Timer {
 public:
-  explicit MainComponent(Engine& engine);
+  MainComponent(Engine& engine, Updater* updater);
   ~MainComponent() override;
 
   void restore(const juce::XmlElement* xml);
   std::unique_ptr<juce::XmlElement> store() const;
+
+  void askToUpdate();
 
   bool autoConnect() const { return autoConnectBox.getToggleState(); }
 
@@ -83,14 +86,18 @@ private:
   void layoutRows();
   void refreshDevices();
   void loadChannels();
+  void refreshUpdate();
   void timerCallback() override;
 
   Engine& engine;
+  Updater* updater; // none in a self-check
   theme::LookAndFeel lookAndFeel;
   juce::Image logo;
 
   // Header
   juce::Label title{{}, "Ablaut Companion"};
+  juce::Label versionLabel;
+  juce::TextButton updateButton; // only there when there is an update
   juce::TextButton connectButton{"Connect"};
   juce::ToggleButton autoConnectBox{"Connect when the app starts"}, startWithWindows{"Start with Windows"};
 
